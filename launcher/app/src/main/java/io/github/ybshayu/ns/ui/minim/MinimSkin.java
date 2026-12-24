@@ -30,6 +30,8 @@ public final class MinimSkin {
     /** 由 HomeActivity.applyWallpaper 写入（= effectiveNight()），保证与壁纸同源；
      *  不能直接读 ThemeState——时段兜底的夜间不会经过 ThemeState。 */
     private static boolean night = false;
+    /** v2.9.9：极简页毛玻璃开关（Prefs.minimGlass，默认开；设置页「桌面」面板可切）。 */
+    private static boolean glass = true;
 
     public static void setNight(boolean n) {
         night = n;
@@ -37,6 +39,14 @@ public final class MinimSkin {
 
     public static boolean night() {
         return night;
+    }
+
+    public static void setGlass(boolean on) {
+        glass = on;
+    }
+
+    public static boolean glass() {
+        return glass;
     }
 
     /* ---------- 文字 ---------- */
@@ -96,6 +106,27 @@ public final class MinimSkin {
 
     public static int panelBrd() {
         return night() ? 0x21FFFFFF : 0x1A232D3B;
+    }
+
+    /* ---------- v2.9.8 毛玻璃卡面 ---------- */
+
+    /** 卡片磨砂霜层渐变（盖在模糊壁纸上：昼约 80%→76% / 夜约 85%→83%，透出模糊壁纸又保住对比度）。 */
+    public static int glassTintTop() {
+        return night() ? 0xD9233043 : 0xCCF6F9FD;
+    }
+
+    public static int glassTintBottom() {
+        return night() ? 0xD41C2635 : 0xC2EAEFF6;
+    }
+
+    /** 顶部玻璃高光（白 9%~18% 向下淡出）。 */
+    public static int glassSheen() {
+        return night() ? 0x16FFFFFF : 0x2EFFFFFF;
+    }
+
+    /** 圆角内描边高光。 */
+    public static int glassEdge() {
+        return night() ? 0x38FFFFFF : 0xB3FFFFFF;
     }
 
     /** 应用图标的白色底座：比卡面亮一档，彩色图标才不会糊在雾灰上。 */

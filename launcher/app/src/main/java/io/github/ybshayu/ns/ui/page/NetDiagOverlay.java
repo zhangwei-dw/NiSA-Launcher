@@ -13,6 +13,9 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import io.github.ybshayu.ns.data.DataHub;
+import io.github.ybshayu.ns.data.Prefs;
+import io.github.ybshayu.ns.data.WeatherProvider;
 import io.github.ybshayu.ns.diag.FlightLog;
 import io.github.ybshayu.ns.ui.Palette;
 import io.github.ybshayu.ns.ui.Ui;
@@ -132,6 +135,28 @@ public class NetDiagOverlay extends FrameLayout {
                 0, 12, 0, 0, 0));
         col.addView(head, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
+        /* v2.9.15：天气定位诊断入口。天气城市显示深圳/石家庄这类"跨省"问题时，
+         * 点一下这里立刻重跑定位（主动 GPS/网络最多等 16s）并打印定位源，
+         * 不用重启车机、也不用等 30 分钟轮询。 */
+        LinearLayout weatherBar = Ui.row(c);
+        weatherBar.setGravity(Gravity.CENTER_VERTICAL);
+        TextView weatherBtn = Ui.text(c, "重测天气定位", 14, Palette.TX, true);
+        weatherBtn.setBackground(Ui.glass(13f, 0x3D4DA3FF, Palette.ACC));
+        weatherBtn.setPadding(20, 8, 20, 8);
+        weatherBtn.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                recheckWeather();
+            }
+        });
+        weatherBar.addView(weatherBtn);
+        TextView weatherHint = Ui.text(c, "定位显示跨省（深圳/石家庄）时点这里看定位源", 11, Palette.TX, false);
+        weatherHint.setAlpha(0.45f);
+        weatherBar.addView(weatherHint, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                0, 12, 0, 0, 0));
+        weatherBar.addView(Ui.spacer(c));
+        col.addView(weatherBar, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 10, 0, 0));
+
         scroll = new ScrollView(c);
         scroll.setVerticalScrollBarEnabled(false);
         lines = Ui.col(c);
@@ -208,8 +233,102 @@ public class NetDiagOverlay extends FrameLayout {
         http("IP 定位 ip-api", "http://ip-api.com/json/", 70);
         http("对照组 百度", "http://www.baidu.com", 50);
 
+        /* 5. 天气定位诊断：直接回答"为什么显示深圳/石家庄而不是唐山"。 */
+        weatherDiag();
+
         line("—— 诊断结束 ——", INFO);
-        line("把这一页拍照或抄下来即可判断拦截层级", INFO);
+        line("把这一页拍照或抄下来即可判断拦截层级与定位来源", INFO);
+    }
+
+    /** v2.9.15：输出天气定位的权限 / 开关 / 定位源 / 上次真实定位诊断。 */
+    private void weatherDiag() {
+        line("—— 天气定位诊断 ——", INFO);
+        String status = WeatherProvider.diagStatus();
+        line("定位条件：" + (status == null || status.length() == 0
+                ? "尚未定位（等一次天气刷新）" : status), INFO);
+        String result = WeatherProvider.diagResult();
+        line("上次定位结果：" + (result == null || result.length() == 0
+                ? "尚未完成" : result), INFO);
+
+        DataHub hub = DataHub.get(ctx);
+        String city = hub.weather.city;
+        String src = hub.weather.locSrc;
+        String age = "";
+        if (hub.weather.fetchedAtMs > 0) {
+            age = " · " + (System.currentTimeMillis() - hub.weather.fetchedAtMs) / 60000 + " 分钟前";
+        }
+        line("当前天气：" + (city == null || city.length() == 0 ? "无" : city)
+                + "（定位源：" + (src == null || src.length() == 0 ? "未知" : src)
+                + "）" + age, INFO);
+
+        Prefs p = hub.prefs();
+        String lastFix = p == null ? "" : p.getWeatherLastFix();
+        line("上次真实定位缓存：" + summarizeLastFix(lastFix), INFO);
+
+        /* 给出可执行的结论，而不是让用户自己猜。 */
+        String advice = weatherAdvice(status, result, src);
+        if (advice != null) line(advice, BAD);
+    }
+
+    /** "lon,lat,wallTimeMs,src" → 一行人话摘要。 */
+    private String summarizeLastFix(String s) {
+        if (s == null || s.length() == 0) return "无（还没成功定位过）";
+        try {
+            String[] p = s.split(",");
+            if (p.length < 4) return "格式异常";
+            double lon = Double.parseDouble(p[0]);
+            double lat = Double.parseDouble(p[1]);
+            long at = Long.parseLong(p[2]);
+            long hours = Math.max(0, (System.currentTimeMillis() - at) / 3600000L);
+            return String.format(java.util.Locale.US, "%.4f,%.4f", lat, lon)
+                    + " · " + hours + " 小时前 · " + p[3];
+        } catch (Throwable t) {
+            return "解析失败";
+        }
+    }
+
+    /** 根据定位状态给出结论：优先指认 IP 出口误判与权限/开关问题。 */
+    private String weatherAdvice(String status, String result, String src) {
+        String all = (status == null ? "" : status) + " " + (result == null ? "" : result)
+                + " " + (src == null ? "" : src);
+        boolean isIp = all.contains("IP(ipapi.co)") || all.contains("IP(ip-api)")
+                || all.contains("IP(") || all.startsWith("IP");
+        if (isIp) {
+            return "结论：落到了出口 IP 定位，深圳/石家庄是运营商机房出口，不是车的位置。\n"
+                    + "    处理：开启定位权限与 GPS/网络定位后点「重测天气定位」；"
+                    + "若车机无定位模块，可在设置→天气城市手动选「唐山」。";
+        }
+        if (all.contains("FINE=无") || all.contains("COARSE=无")) {
+            return "结论：缺少定位权限（FINE/COARSE），系统定位被跳过，只能靠 IP。\n"
+                    + "    处理：系统设置→应用→NiSA桌面→权限→允许位置信息，再点「重测天气定位」。";
+        }
+        if (all.contains("系统GPS=关") && all.contains("网络定位=关")) {
+            return "结论：系统 GPS 与网络定位都关着，无法取真实坐标。\n"
+                    + "    处理：下拉状态栏打开「位置信息/GPS」，再点「重测天气定位」。";
+        }
+        return null;
+    }
+
+    /** 点「重测天气定位」：强制刷新一次定位并打印定位源。 */
+    private void recheckWeather() {
+        final DataHub hub = DataHub.get(ctx);
+        if (hub == null || hub.weather() == null) {
+            if (listener != null) listener.onToast("天气服务未启动");
+            return;
+        }
+        stopped = false;
+        lines.removeAllViews();
+        recorded.clear();
+        line("—— 重测天气定位 " + new java.text.SimpleDateFormat("MM-dd HH:mm:ss",
+                java.util.Locale.US).format(new java.util.Date()) + " ——", INFO);
+        line("正在重新定位（主动 GPS/网络最多等 16s，不卡界面）…", INFO);
+        hub.weather().refreshNow(new WeatherProvider.Done() {
+            public void onDone(boolean ok, String msg) {
+                weatherDiag();
+                line("重测结果：" + (msg == null ? (ok ? "成功" : "失败") : msg),
+                        ok ? OK : BAD);
+            }
+        });
     }
 
     private void tcp(String host, int port) {

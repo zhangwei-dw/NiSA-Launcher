@@ -5,6 +5,9 @@ import android.content.Context;
 import android.content.Intent;
 
 import io.github.ybshayu.ns.data.DataHub;
+import io.github.ybshayu.ns.data.TrafficSignal;
+
+import java.util.ArrayList;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -45,6 +48,8 @@ public class ANaviReceiver extends BroadcastReceiver {
     // the 13012 disabled-frame shape is unknown, so both payloads land in the
     // log (throttled) for debugging.
     private long lastTlRawAt, lastLaneRawAt;
+    /** v2.9.19：巡航补丁灯组清空日志节流（5 秒），避免过路口时刷屏。 */
+    private long lastPackLogAt;
 
     public ANaviReceiver(DataHub hub) {
         this.hub = hub;
@@ -80,15 +85,35 @@ public class ANaviReceiver extends BroadcastReceiver {
                 lastTlRawAt = now;
                 hub.logPublic("TL", "原始 " + dumpExtras(intent));
             }
-            // v3.3.3: tolerant extras. getIntExtra returned the default
-            // (-1 = "no light") whenever the value arrived as a string, which
-            // actively blanked a lamp we already knew about.
-            hub.updateTrafficLight(
-                    intExtra(intent, "trafficLightStatus", -1),
-                    intExtra(intent, "redLightCountDownSeconds", 0),
-                    intExtra(intent, "greenLightLastSecond", 0),
-                    intExtra(intent, "dir", 0),
-                    intExtra(intent, "waitRound", 0));
+            /* v2.9.19：巡航补丁多方向灯组。
+             * 「已导入巡航补丁」的高德在 60073 里额外带 lightsData(JSON) /
+             * lightsCount，空灯组时带 clearLights / EXTRA_CLEAR_LIGHTS；
+             * 分支语义与 v1.0.4 逐条比对后原样恢复（见 cameraStatus / parseLights）。
+             * 非补丁包（lightsCount 缺失 = -1）继续走原来的扁平单灯链路，行为不变。 */
+            TrafficSignal[] pack = parseLights(intent.getStringExtra("lightsData"));
+            boolean clear = intent.getBooleanExtra("clearLights", false)
+                    || intent.getBooleanExtra("EXTRA_CLEAR_LIGHTS", false);
+            int count = intExtra(intent, "lightsCount", -1);
+            if (!clear && (count != 0 || pack.length > 0)) {
+                if (pack.length > 0) {
+                    hub.updateTrafficLights(pack, intExtra(intent, "waitRound", 0));
+                } else {
+                    /* v3.3.3 tolerant extras；补丁包的扁平 status 也是相机编码。 */
+                    int status = intExtra(intent, "trafficLightStatus", -1);
+                    if (count >= 0) status = cameraStatus(status);
+                    hub.updateTrafficLight(status,
+                            intExtra(intent, "redLightCountDownSeconds", 0),
+                            intExtra(intent, "greenLightLastSecond", 0),
+                            intExtra(intent, "dir", 0),
+                            intExtra(intent, "waitRound", 0));
+                }
+            } else {
+                if (now - lastPackLogAt > 5000L) {
+                    lastPackLogAt = now;
+                    hub.logPublic("TL", "巡航补丁：清空灯组");
+                }
+                hub.updateTrafficLights(TrafficSignal.EMPTY, 0);
+            }
         } else if (keyType == KEY_GUIDE) {
             // v3.3.3: this Amap build delivers the usable distance in
             // SEG_REMAIN_DIS - NEXT_SEG_REMAIN_DIS stays 0 for the whole first
@@ -195,6 +220,48 @@ public class ANaviReceiver extends BroadcastReceiver {
         } catch (Throwable ignored) {
         }
         return def;
+    }
+
+    // ------------------------------------------------- v2.9.19 巡航补丁灯组
+
+    /**
+     * 巡航补丁的相机灯态编码 → 桌面统一灯态（1 红 / 4 绿）。
+     * 0=红，1/2=绿，其余原样透传（例如 -1 无效、原生 4 绿）。
+     * 与 v1.0.4 反编译结果逐分支一致。
+     */
+    private static int cameraStatus(int status) {
+        if (status == 0) return 1;
+        if (status == 1 || status == 2) return 4;
+        return status;
+    }
+
+    /**
+     * lightsData JSON：[{"status":0,"countdown":17,"dir":1,"waitNum":0,"showType":0}, ...]
+     * dir: 1 左转 / 2 直行 / 3 右转，其余 = 未知（会被 visible() 过滤）。
+     * countdown<=0 记 -1（秒数未提供，valid() 仍保留灯态）。
+     */
+    private static TrafficSignal[] parseLights(String json) {
+        if (json == null || json.length() == 0) return TrafficSignal.EMPTY;
+        try {
+            JSONArray arr = new JSONArray(json);
+            ArrayList<TrafficSignal> out = new ArrayList<TrafficSignal>(arr.length());
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                int dir = o.optInt("dir", 0);
+                int direction = dir == 1 ? TrafficSignal.LEFT
+                        : dir == 2 ? TrafficSignal.STRAIGHT
+                        : dir == 3 ? TrafficSignal.RIGHT : TrafficSignal.UNKNOWN;
+                int sec = o.optInt("countdown", -1);
+                TrafficSignal s = new TrafficSignal(direction,
+                        cameraStatus(o.optInt("status", -1)), sec > 0 ? sec : -1);
+                if (s.valid()) out.add(s);
+            }
+            return out.toArray(new TrafficSignal[out.size()]);
+        } catch (Throwable t) {
+            android.util.Log.w("ANavi", "lights parse: " + t);
+            return TrafficSignal.EMPTY;
+        }
     }
 
     // ---------------------------------------------------------------- TMC

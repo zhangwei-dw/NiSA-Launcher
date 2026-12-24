@@ -19,8 +19,9 @@ import android.content.Intent;
  */
 public final class AmapControl {
 
-    /** 高德车机版包名（可在设置里换，这里与 Apps.ALL 保持一致）。 */
-    public static final String PKG = "com.autonavi.amapauto";
+    /** 默认高德车机版包名（官方）；实际目标包在设置里可改，见 Prefs.amapControlPkg。 */
+    public static final String PKG = Prefs.AMAP_PKG_OFFICIAL;
+    /** 接收器类名在所有 amapauto 衍生包里一致，只有 applicationId 不同。 */
     private static final String RECEIVER =
             "com.autonavi.amapauto.adapter.internal.AmapAutoBroadcastReceiver";
     private static final String ACTION_RECV = "AUTONAVI_STANDARD_BROADCAST_RECV";
@@ -75,11 +76,17 @@ public final class AmapControl {
      * @param intValue 该 extra 的值
      * @param flagKey  可选再带一个 0 值 int extra（IS_START_NAVI 固定 0）
      */
+    /** 当前控制目标包：读设置，未设置回退官方包。 */
+    public static String targetPkg(Context c) {
+        return c == null ? PKG : new Prefs(c).getAmapPkg();
+    }
+
     private static void send(Context c, int key, String intKey, Integer intValue, String flagKey) {
         if (c == null) return;
+        String pkg = targetPkg(c);
         Intent i = new Intent();
-        i.setPackage(PKG);
-        i.setClassName(PKG, RECEIVER);
+        i.setPackage(pkg);
+        i.setClassName(pkg, RECEIVER);
         i.setAction(ACTION_RECV);
         i.putExtra("KEY_TYPE", key);
         if (intKey != null && intValue != null) i.putExtra(intKey, intValue.intValue());

@@ -7,6 +7,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -73,6 +74,12 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
     private Listener listener;
 
     private int cols = 2;
+    /** v2.9.12：每页行数由 3 改 2 —— 右侧应用区每页 2×2=4 个图标，上下滑动翻页。 */
+    private static final int ROWS = 2;
+    /** v2.9.12：图标双击才打开（380ms 内同图标两击），避免行车中误触。 */
+    private static final long DOUBLE_TAP_MS = 380L;
+    private String lastTapPkg;
+    private long lastTapAt;
     private int page;
     private int builtW = -1;
     private int builtH = -1;
@@ -216,16 +223,11 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
     }
 
     public void setExpanded(boolean exp) {
-        int c = exp ? 3 : 2;
-        if (c == cols && Math.abs(sc - (exp ? 1.22f : 1f)) < 0.01f) return;
-        sc = exp ? 1.22f : 1f;
-        cols = c;
-        /* v1.0.2 第 5 项：展开时**所有文字保持原字号**（规范：保持适合现有高度的字号）。
-         * 首版只放大了时钟（96→117），实机截图确认日期行"12月12日 周六 北京"被直接
-         * 挤没（m4 展开态只剩时间和天气）。时钟本身已占满时间块，放大即吃掉日期。 */
-        /* v1.0.2 第 5 项：展开会改列数与卡宽，此刻 pager.getWidth() 还是旧值，
-         * 直接 rebuild 会拿旧宽摆 3 列（收起后又拿新宽摆 2 列），两次都错位；
-         * post 到下一帧等布局算完再建。空白网格 = 这条时序 + onShown 兜底漏判。 */
+        /* v2.9.12：列数固定 2 列（每页 4 个图标，滑动翻页）；展开只放大图标/文字，
+         * 依旧 post 到下一帧等卡宽稳定后重建网格。 */
+        float want = exp ? 1.22f : 1f;
+        if (Math.abs(sc - want) < 0.01f) return;
+        sc = want;
         post(new Runnable() {
             public void run() {
                 rebuild();
@@ -312,7 +314,7 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
     }
 
     private int pageCount() {
-        int per = cols * 3;
+        int per = cols * ROWS;
         int n = ordered().size();
         return Math.max(1, (n + per - 1) / per);
     }
@@ -322,6 +324,8 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
     }
 
     private void snap() {
+        lastTapPkg = null;
+        lastTapAt = 0;
         strip.animate().translationY(-page * pager.getHeight()).setDuration(180).start();
         paintDots();
     }
@@ -380,15 +384,16 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
         for (int i = 0; i < apps.size(); i++) {
             if (repo.iconOf(apps.get(i)) == null) missingIcons++;
         }
-        int per = cols * 3;
+        int per = cols * ROWS;
         int pages = Math.max(1, (apps.size() + per - 1) / per);
         page = clampPage(Math.min(page, pages - 1));
 
         strip.removeAllViews();
+        lastTapPkg = null;
         Context c = getContext();
         int tileW = w / cols;
-        int rows = 3;
-        int rowH = Math.max(60, h / rows);
+        int rows = ROWS;
+        int rowH = Math.max(64, h / rows);
         for (int p = 0; p < pages; p++) {
             GridLayout grid = new GridLayout(c);
             grid.setColumnCount(cols);
@@ -436,7 +441,16 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
         box.setPadding(4, 8, 4, 8);
         box.setOnClickListener(new OnClickListener() {
             public void onClick(View v) {
-                if (listener != null) listener.onApp(e);
+                /* v2.9.12：双击图标才打开应用；单击无动作（防行车误触）。 */
+                long now = SystemClock.uptimeMillis();
+                if (e.pkg.equals(lastTapPkg) && now - lastTapAt <= DOUBLE_TAP_MS) {
+                    lastTapPkg = null;
+                    lastTapAt = 0;
+                    if (listener != null) listener.onApp(e);
+                } else {
+                    lastTapPkg = e.pkg;
+                    lastTapAt = now;
+                }
             }
         });
         FrameLayout iconWrap = Ui.frame(c);

@@ -35,6 +35,8 @@ import io.github.ybshayu.ns.HsaeService;
  *   transact(30) isConnected()    -> boolean
  *   transact(32) play(boolean)                 ← 带一个 boolean 参数！
  *   transact(33) pause()                       void
+ *   transact(14) setShuffleMode(int)   one-way ← 1=开随机 2=关随机（UsbMedia.apk 实测）
+ *   transact(15) getShuffleMode()   -> int     ← 1=随机开，其余=关
  *
  * 回调   com.hsae.autosdk.usb.music.IUsbMusicListener
  *   code 2 onPlaybackStateChanged(int)
@@ -68,6 +70,9 @@ public final class UsbMusicClient {
     private static final int T_PLAY = 32;
     private static final int T_PAUSE = 33;
     private static final int T_SEEK = 26;
+    /** v2.9.18：随机播放模式（UsbMedia.apk UsbMusicStub：1=开随机 2=关随机）。 */
+    private static final int T_SET_SHUFFLE = 14;
+    private static final int T_GET_SHUFFLE = 15;
 
     /** 进度连续这么久没动，就认为停了。 */
     private static final long STALL_MS = 3000;
@@ -84,6 +89,9 @@ public final class UsbMusicClient {
     private volatile long position;
     private volatile boolean connected;
     private volatile boolean playing;
+    /** v2.9.11：注册时刻 / 最近一次回调时刻，供 DataHub 看门狗判断连接是否失效。 */
+    private volatile long registeredAt;
+    private volatile long lastEventAt;
 
     private long lastPos = -1;
     private long lastPosChangeAt;
@@ -127,6 +135,8 @@ public final class UsbMusicClient {
         position = longCall(T_POSITION, position);
         lastPos = position;
         lastPosChangeAt = SystemClock.elapsedRealtime();
+        registeredAt = lastPosChangeAt;
+        lastEventAt = registeredAt;
         return true;
     }
 
@@ -202,6 +212,42 @@ public final class UsbMusicClient {
         }
     }
 
+    /**
+     * v2.9.18：设置随机播放模式。1=开随机、2=关随机（对齐 UsbMedia.apk 的 UsbMusicStub）。
+     * one-way，不阻塞。
+     */
+    public boolean setShuffleMode(int mode) {
+        if (svc == null) return false;
+        Parcel d = begin(DESC);
+        try {
+            d.writeInt(mode);
+            svc.transact(T_SET_SHUFFLE, d, null, 1);
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "setShuffleMode failed: " + t);
+            return false;
+        } finally {
+            d.recycle();
+        }
+    }
+
+    /** v2.9.18：读当前随机模式（1=开随机、2/3=关、0=未知）；失败返回 -1。 */
+    public int getShuffleMode() {
+        if (svc == null) return -1;
+        Parcel d = begin(DESC);
+        Parcel r = Parcel.obtain();
+        try {
+            svc.transact(T_GET_SHUFFLE, d, r, 0);
+            r.readException();
+            return r.readInt();
+        } catch (Throwable t) {
+            return -1;
+        } finally {
+            r.recycle();
+            d.recycle();
+        }
+    }
+
     /** 跳到指定位置。AIDL 是 {@code long seek(long)}，带一个 long 参数。 */
     public void seek(long posMs) {
         if (svc == null) return;
@@ -269,6 +315,72 @@ public final class UsbMusicClient {
 
     public boolean hasData() {
         return track != null && track.length() > 0;
+    }
+
+    /* ---------- v2.9.11：健康检查与主动快照 ---------- */
+
+    /** binder 是否还活着（车机服务重启 / 崩溃后变 false）。 */
+    public boolean isAlive() {
+        try {
+            return svc != null && svc.isBinderAlive();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    public long registeredAt() {
+        return registeredAt;
+    }
+
+    /** 注册时刻或最近一次回调时刻（取较新者）。 */
+    public long lastActivityAt() {
+        long a = registeredAt, b = lastEventAt;
+        return a > b ? a : b;
+    }
+
+    /**
+     * v2.9.11：主动向车机拉一次曲目/进度快照。
+     *
+     * <p>启动竞态下偶尔会出现「register 成功但收不到任何回调」：界面只认得音源是 USB，
+     * 歌名歌词一直是空、按钮看着也没反应。这里直接用 getTrackName/getArtistName 等
+     * binder 调用补数据，并刷新进度/播放态；由 DataHub 在回调静默超过 2.5s 时兜底调用。
+     */
+    public void refreshSnapshot() {
+        if (svc == null) return;
+        try {
+            connected = boolCall(T_IS_CONNECTED);
+            long now = SystemClock.elapsedRealtime();
+            String t = safeString(T_TRACK, "");
+            if (t != null && t.length() > 0) {
+                if (!t.equals(track)) {
+                    track = t;
+                    position = 0;
+                    lastPos = 0;
+                    lastPosChangeAt = now;
+                    playing = true;
+                    artist = "";
+                    album = "";
+                }
+                String ar = safeString(T_ARTIST, null);
+                if (ar != null) artist = ar;
+                String al = safeString(T_ALBUM, null);
+                if (al != null) album = al;
+                long d = longCall(T_DURATION, -1);
+                if (d > 0) duration = d;
+            } else if (track == null || track.length() == 0) {
+                track = "";
+            }
+            long p = longCall(T_POSITION, position);
+            if (p != lastPos) {
+                lastPos = p;
+                lastPosChangeAt = now;
+                playing = true;
+            }
+            position = p;
+            if (track.length() > 0) lastEventAt = now;
+        } catch (Throwable t) {
+            Log.w(TAG, "refreshSnapshot failed: " + t);
+        }
     }
 
     /** 每秒由 DataHub 调一次，用来在「进度停止递增」时把 playing 落下。 */
@@ -356,6 +468,7 @@ public final class UsbMusicClient {
                 data.enforceInterface(CB_DESC);
             } catch (Throwable ignored) {
             }
+            lastEventAt = SystemClock.elapsedRealtime();
             try {
                 switch (code) {
                     case 2: {

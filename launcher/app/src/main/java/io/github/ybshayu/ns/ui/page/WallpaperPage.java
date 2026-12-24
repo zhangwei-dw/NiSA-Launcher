@@ -1,14 +1,20 @@
 package io.github.ybshayu.ns.ui.page;
 
+import android.Manifest;
+import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
@@ -90,6 +96,13 @@ public class WallpaperPage extends Page {
     private long lastSlotResetAt;
     private boolean pickerDynamic;
     private boolean importing;
+
+    /* v2.9.14：存储权限。部分 Android 9 车机/隐私策略会把 target<23 的安装时权限也拦掉，
+     * 导致 listFiles() 全部返回 null（每个文件夹都「无法读取」/没有权限）。
+     * 这里显式检查 + 动态申请 + 页内引导面板兜底。 */
+    public static final int REQ_STORAGE = 4101;
+    private Runnable permPending;
+    private boolean pickerShowsPerm;
 
     /* v1.9.24：自动扫描（U 盘 + 车机）的取消令牌；切到手动目录时作废旧扫描结果 */
     private volatile int scanToken;
@@ -803,6 +816,161 @@ public class WallpaperPage extends Page {
 
     /* ================= 文件选择器（逐层浏览，不自动递归扫描） ================= */
 
+    /* ---------- v2.9.14：存储权限 ---------- */
+
+    private boolean hasStoragePerm() {
+        try {
+            if (Build.VERSION.SDK_INT < 23) return true;
+            /* 编译期 bootclasspath 是 API 19，checkSelfPermission 是 API 23 方法 → 反射调用 */
+            Object r = getContext().getClass()
+                    .getMethod("checkSelfPermission", String.class)
+                    .invoke(getContext(), Manifest.permission.READ_EXTERNAL_STORAGE);
+            return r instanceof Integer
+                    && ((Integer) r).intValue() == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    /** 调 Activity.requestPermissions（API 23+，同样反射避开 API 19 编译期限制）。 */
+    private boolean requestStoragePermission(Activity act) {
+        if (act == null) return false;
+        try {
+            java.lang.reflect.Method m = Activity.class.getMethod("requestPermissions",
+                    String[].class, int.class);
+            m.invoke(act, new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_STORAGE);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private Activity activity() {
+        Context c = getContext();
+        while (c instanceof android.content.ContextWrapper) {
+            if (c instanceof Activity) return (Activity) c;
+            c = ((android.content.ContextWrapper) c).getBaseContext();
+        }
+        return null;
+    }
+
+    /** 读外部存储的动作（打开选择器/扫描/浏览目录）先过这里；授权成功后自动继续执行 then。 */
+    private void ensureStorage(Runnable then) {
+        if (hasStoragePerm()) {
+            pickerShowsPerm = false;
+            if (then != null) then.run();
+            return;
+        }
+        permPending = then;
+        if (requestStoragePermission(activity())) return;
+        showPermPanel();
+    }
+
+    /** HomeActivity 转发系统授权结果。 */
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (requestCode != REQ_STORAGE) return;
+        boolean ok = hasStoragePerm()
+                || (grantResults != null && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED);
+        if (ok) {
+            pickerShowsPerm = false;
+            Runnable r = permPending;
+            permPending = null;
+            if (r != null) r.run(); else retryPickerAfterPerm();
+        } else {
+            showPermPanel();
+        }
+    }
+
+    /** HomeActivity.onResume 调：从系统设置授权后返回，自动继续刚才的选择器。 */
+    public void onHostResume() {
+        if (pickerShowsPerm && picker != null && picker.getVisibility() == VISIBLE
+                && hasStoragePerm()) {
+            pickerShowsPerm = false;
+            permPending = null;
+            retryPickerAfterPerm();
+        }
+    }
+
+    private void retryPickerAfterPerm() {
+        if (picker == null || picker.getVisibility() != VISIBLE) return;
+        picked.clear();
+        if (pickedCount != null) pickedCount.setText("已选 0 张");
+        if (pickerDir != null) openDir(pickerDir); else startAutoScan();
+    }
+
+    private void openAppSettings() {
+        try {
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", getContext().getPackageName(), null));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(i);
+        } catch (Throwable t) {
+            if (listener != null) listener.toast("请在系统设置 → 应用 → NiSA桌面 中开启存储权限");
+        }
+    }
+
+    /** 选择器内的权限引导面板（不依赖系统对话框，车机上更稳）。 */
+    private void showPermPanel() {
+        if (picker == null) return;
+        pickerShowsPerm = true;
+        if (pickerPath != null) pickerPath.setText("需要「存储」权限");
+        if (pickerList == null) return;
+        pickerList.removeAllViews();
+        Context c = getContext();
+        TextView msg = Ui.text(c,
+                "读取相册、下载、车机存储和 U 盘的壁纸，需要允许 NiSA 桌面访问「存储 / 照片和媒体」。\n"
+                        + "点下面按钮授权；若系统不再弹窗，请到应用详情里手动开启后返回本页。",
+                14, Palette.TX, false);
+        msg.setAlpha(0.8f);
+        msg.setLineSpacing(0, 1.5f);
+        pickerList.addView(msg, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 16, 12, 12));
+
+        TextView grant = Ui.text(c, "授予存储权限", 15, Palette.TX, true);
+        grant.setGravity(Gravity.CENTER);
+        grant.setPadding(22, 13, 22, 13);
+        grant.setBackground(Ui.glass(13f, 0x3D4DA3FF, Palette.ACC));
+        grant.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                if (!requestStoragePermission(activity())) {
+                    openAppSettings();
+                }
+            }
+        });
+        pickerList.addView(grant, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 10, 10, 5));
+
+        TextView settings = Ui.text(c, "去系统设置授权", 14, Palette.TX, false);
+        settings.setGravity(Gravity.CENTER);
+        settings.setPadding(22, 12, 22, 12);
+        settings.setBackground(Ui.glass(12f, 0x14FFFFFF, 0x33FFFFFF));
+        settings.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                openAppSettings();
+            }
+        });
+        pickerList.addView(settings, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 6, 10, 5));
+
+        TextView recheck = Ui.text(c, "已授权，重新扫描", 14, Palette.ACC, true);
+        recheck.setGravity(Gravity.CENTER);
+        recheck.setPadding(22, 12, 22, 12);
+        recheck.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                if (!hasStoragePerm()) {
+                    if (listener != null) listener.toast("尚未获得存储权限，请点上方按钮授权");
+                    return;
+                }
+                pickerShowsPerm = false;
+                pickerDir = null;
+                startAutoScan();
+            }
+        });
+        pickerList.addView(recheck, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 6, 10, 5));
+    }
+
     private void showPicker() {
         showPicker(false);
     }
@@ -931,21 +1099,64 @@ public class WallpaperPage extends Page {
         File start = new File("/sdcard/Pictures");
         if (!start.isDirectory()) start = new File("/sdcard");
         /* v1.9.24：打开选择器先自动扫描，图片直接铺出来；仍可用上面的目录手动浏览 */
-        startAutoScan();
+        pickerShowsPerm = false;
+        /* v2.9.14：没有存储权限先走授权（系统弹窗 + 页内引导），授权成功后自动开始扫描。 */
+        if (hasStoragePerm()) {
+            startAutoScan();
+        } else {
+            pickerDir = null;
+            showPermPanel();
+            ensureStorage(null);
+        }
     }
 
-    /** U 盘根目录（本机实测的几个常见挂载点）。 */
+    /** U 盘根目录（动态发现 /storage/<卷>、/mnt/media_rw/<卷> 等，兼容本机 E483-FD5A 这类卷名）。 */
     static String udiskRoot() {
         String[] cands = {"/storage/udisk", "/mnt/usb", "/storage/usb0",
-                "/mnt/usb_storage", "/storage/usbhost"};
+                "/mnt/usb_storage", "/storage/usbhost", "/mnt/usbhost"};
         for (String p : cands) {
             if (new File(p).isDirectory()) return p;
+        }
+        /* 枚举 /storage 下除 emulated/self 之外的卷（U 盘通常是 /storage/E483-FD5A） */
+        try {
+            File st = new File("/storage");
+            File[] fs = st.listFiles();
+            if (fs != null) {
+                for (File f : fs) {
+                    if (!f.isDirectory()) continue;
+                    String n = f.getName();
+                    if ("emulated".equals(n) || "self".equals(n) || "sdcard0".equals(n)) continue;
+                    return f.getAbsolutePath();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        /* /mnt/media_rw/<卷> */
+        try {
+            File mr = new File("/mnt/media_rw");
+            File[] fs = mr.listFiles();
+            if (fs != null) {
+                for (File f : fs) {
+                    if (f.isDirectory()) return f.getAbsolutePath();
+                }
+            }
+        } catch (Throwable ignored) {
         }
         return null;
     }
 
-    private void openDir(File dir) {
+    private void openDir(final File dir) {
         if (dir == null || !dir.isDirectory()) return;
+        /* v2.9.14：任何目录浏览前先确认存储权限；没有就申请，授权后自动回到这个目录。 */
+        if (!hasStoragePerm()) {
+            ensureStorage(new Runnable() {
+                public void run() {
+                    openDir(dir);
+                }
+            });
+            return;
+        }
+        pickerShowsPerm = false;
         scanToken++;   // 切到手动目录：作废还在跑的扫描结果
         pickerDir = dir;
         pickerPath.setText(dir.getAbsolutePath());
@@ -954,8 +1165,23 @@ public class WallpaperPage extends Page {
 
         File[] fs = dir.listFiles();
         if (fs == null) {
-            pickerList.addView(Ui.text(c, "无法读取该目录", 13, Palette.TX, false),
+            pickerList.addView(Ui.text(c, "无法读取该目录（存储权限不足或目录不可访问）",
+                            13, Palette.TX, false),
                     Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 20, 0, 0));
+            TextView fix = Ui.text(c, "检查存储权限", 14, Palette.ACC, true);
+            fix.setPadding(4, 14, 4, 8);
+            fix.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    showPermPanel();
+                    ensureStorage(new Runnable() {
+                        public void run() {
+                            openDir(dir);
+                        }
+                    });
+                }
+            });
+            pickerList.addView(fix, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                    0, 0, 20, 0, 0));
             return;
         }
 
@@ -1134,6 +1360,11 @@ public class WallpaperPage extends Page {
 
     /** 打开选择器时默认执行：后台扫描，找到的合格壁纸直接铺成网格。 */
     private void startAutoScan() {
+        if (!hasStoragePerm()) {
+            showPermPanel();
+            ensureStorage(null);
+            return;
+        }
         final int token = ++scanToken;
         final boolean dynamic = pickerDynamic;
         pickerDir = null;

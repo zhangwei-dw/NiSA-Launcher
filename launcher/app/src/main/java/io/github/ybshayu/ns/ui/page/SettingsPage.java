@@ -41,14 +41,17 @@ public class SettingsPage extends Page {
         void onNavInfoChanged();
         /** v1.0.2 第 6 项：主页锁定开关变了，Activity 立即生效。 */
         void onHomeLockChanged();
+        /** v2.9.9：极简页毛玻璃开关变了，主页立即重画。 */
+        void onMinimGlassChanged();
         void onColorsChanged();
         void onWeatherCity(int adcode, String name);
         void onWeatherRefresh();
         void toast(String msg);
     }
 
-    /* 槽位 0：导航压暗；1：卡片页导航信息；2：信息页导航信息；3：锁定当前主页（v1.0.2） */
-    private final View[] switches = new View[4];
+    /* 槽位 0：导航压暗；1：卡片页导航信息；2：信息页导航信息；3：锁定当前主页（v1.0.2）；
+     * 4：极简页毛玻璃（v2.9.9）；5：USB 随机播放（v2.9.18） */
+    private final View[] switches = new View[6];
     /** v1.0.2 第 6 项：「锁定当前主页」行的副文字（实时显示当前主页样式）。 */
     private TextView lockDesc;
 
@@ -98,6 +101,10 @@ public class SettingsPage extends Page {
     /** v2.0.2：设置页“关于/更新记录”浮层。 */
     private View changelogOverlay;
 
+    /* 高德控制包选择（v-custom） */
+    private TextView amapPkgDesc;
+    private View amapOverlay;
+
     /* v2.1.5：系统自检面板。每 2 秒刷一次，但只在页面可见时才真的更新。 */
     private TextView[] healthBinder;
     private TextView healthAmap, healthWeather, healthNet, healthGps, healthLog;
@@ -141,11 +148,18 @@ public class SettingsPage extends Page {
                 Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         c1.addView(rowToggle(c, 1, "卡片页显示导航信息", "导航条 · 红绿灯 · 车道 · 路况 · 电子眼"),
                 Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        c1.addView(rowToggle(c, 2, "信息页显示导航信息", "同上，只影响信息页"),
+        c1.addView(rowToggle(c, 2, "信息页显示导航信息", "仅车道/路况 · 信息页导航悬浮卡已隐藏"),
                 Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         /* v1.0.2 第 6 项：锁定当前主页。开启后左右滑动不再切换主页；
          * 副文字实时显示当前主页样式，用户仍可从设置里的入口主动更换。 */
         c1.addView(lockRow(c), Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        /* v2.9.9：极简页毛玻璃效果开关（默认开） */
+        c1.addView(rowToggle(c, 4, "极简页毛玻璃效果", "卡片模糊壁纸 · 关闭恢复纯色卡面"),
+                Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        /* v2.9.18：USB 随机播放（重插 U 盘后自动保持随机） */
+        c1.addView(rowToggle(c, 5, "USB 随机播放", "重插 U 盘后保持随机模式"),
+                Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        c1.addView(amapPkgRow(c), Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         c1.addView(link(c, "场景助手", "上车欢迎 · 下班回家…", 1));
         c1.addView(link(c, "壁纸", "昼夜双槽 · U 盘导入", 2));
         c1.addView(weatherRow(c));
@@ -482,6 +496,182 @@ public class SettingsPage extends Page {
         return box;
     }
 
+    /**
+     * 高德控制包选择行（v-custom）。
+     * 决定「×结束导航 / 回家 / 去公司 / 压后台」广播发给哪个高德包，
+     * 同时「打开高德 / 导航入口」也拉起同一个包，避免控制与显示割裂。
+     */
+    private View amapPkgRow(Context c) {
+        LinearLayout r = Ui.row(c);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(2, 11, 2, 11);
+        r.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                showAmapPkgPicker();
+            }
+        });
+
+        LinearLayout texts = Ui.col(c);
+        texts.addView(Ui.text(c, "高德控制包", 14, Palette.TX, false));
+        amapPkgDesc = Ui.text(c, "", 11, Palette.TX, false);
+        amapPkgDesc.setAlpha(0.4f);
+        texts.addView(amapPkgDesc, Ui.lpm(LayoutParams.WRAP_CONTENT,
+                LayoutParams.WRAP_CONTENT, 0, 0, 2, 0, 0));
+        r.addView(texts, Ui.lp(0, LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView arrow = Ui.text(c, "›", 18, Palette.TX, false);
+        arrow.setAlpha(0.35f);
+        r.addView(arrow);
+
+        FrameLayout box = Ui.frame(c);
+        box.addView(r, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        View line = new View(c);
+        line.setBackgroundColor(0x12FFFFFF);
+        box.addView(line, Ui.flpm(LayoutParams.MATCH_PARENT, 1, Gravity.BOTTOM, 0, 0, 0, 0));
+        return box;
+    }
+
+    /** 副标题：显示当前选中的包名（去掉 com.autonavi. 前缀，短一点）。 */
+    private void refreshAmapPkgDesc() {
+        if (amapPkgDesc == null) return;
+        String pkg = prefs == null ? Prefs.AMAP_PKG_OFFICIAL : prefs.getAmapPkg();
+        String shortName = pkg.equals(Prefs.AMAP_PKG_OFFICIAL) ? "官方包" : pkg;
+        amapPkgDesc.setText("控制目标：" + shortName);
+    }
+
+    /** 扫描设备上已安装的高德车机包（含官方包），供点选。 */
+    private java.util.ArrayList<String> installedAmapPkgs() {
+        java.util.ArrayList<String> out = new java.util.ArrayList<String>();
+        out.add(Prefs.AMAP_PKG_OFFICIAL);   // 官方包永远置顶
+        try {
+            java.util.List<PackageInfo> all = getContext().getPackageManager()
+                    .getInstalledPackages(0);
+            for (PackageInfo pi : all) {
+                String p = pi.packageName;
+                if (p == null || out.contains(p)) continue;
+                String low = p.toLowerCase(java.util.Locale.US);
+                if (low.contains("autonavi") || low.contains("amap")) {
+                    out.add(p);
+                }
+            }
+        } catch (Throwable t) {
+        }
+        return out;
+    }
+
+    /** 高德控制包选择浮层（内嵌 View，车机上 Dialog 会渲染成黑块）。 */
+    private void showAmapPkgPicker() {
+        dismissAmapPicker();
+        final Context c = getContext();
+        final java.util.ArrayList<String> pkgs = installedAmapPkgs();
+
+        FrameLayout scrim = Ui.frame(c);
+        scrim.setBackgroundColor(0xE6080B12);
+        scrim.setPadding(30, 30, 30, 30 + DOCK_SPACE);
+        scrim.setClickable(true);
+        scrim.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                dismissAmapPicker();
+            }
+        });
+
+        LinearLayout col = Ui.col(c);
+        scrim.addView(col, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        LinearLayout head = Ui.row(c);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(Ui.text(c, "高德控制包", 20, Palette.TX, true));
+        head.addView(Ui.spacer(c));
+        TextView close = Ui.text(c, "关闭", 14, Palette.TX, false);
+        close.setBackground(Ui.glass(12f, 0x0FFFFFFF, 0x28FFFFFF));
+        close.setPadding(18, 10, 18, 10);
+        close.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                dismissAmapPicker();
+            }
+        });
+        head.addView(close, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                0, 12, 0, 0, 0));
+        col.addView(head, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        TextView hint = Ui.text(c, "选择「×结束导航 / 回家 / 公司 / 压后台」作用于哪个高德包；打开高德入口也会拉起该包。",
+                11, Palette.TX, false);
+        hint.setAlpha(0.45f);
+        hint.setLineSpacing(0, 1.4f);
+        col.addView(hint, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 12, 0, 0, 0));
+
+        ScrollView sv = new ScrollView(c);
+        sv.setVerticalScrollBarEnabled(false);
+        LinearLayout list = Ui.col(c);
+        sv.addView(list, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        col.addView(sv, Ui.lpm(LayoutParams.MATCH_PARENT, 0, 1f, 0, 14, 0, 0));
+
+        final String current = prefs == null ? Prefs.AMAP_PKG_OFFICIAL : prefs.getAmapPkg();
+        PackageManager pm = c.getPackageManager();
+        for (int i = 0; i < pkgs.size(); i++) {
+            final String pkg = pkgs.get(i);
+            String label = pkg.equals(Prefs.AMAP_PKG_OFFICIAL) ? "官方高德车机版" : pkg;
+            try {
+                android.content.pm.ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+                CharSequence l = pm.getApplicationLabel(ai);
+                if (l != null && l.length() > 0) label = l.toString();
+            } catch (Throwable ignored) {
+            }
+            final boolean selected = pkg.equals(current);
+            LinearLayout item = Ui.row(c);
+            item.setGravity(Gravity.CENTER_VERTICAL);
+            item.setPadding(16, 14, 16, 14);
+            item.setBackground(Ui.glass(12f, selected ? 0x3D4DA3FF : 0x0FFFFFFF,
+                    selected ? Palette.ACC : 0x28FFFFFF));
+            TextView name = Ui.text(c, label, 15, Palette.TX, selected);
+            item.addView(name, Ui.lp(0, LayoutParams.WRAP_CONTENT, 1f));
+            TextView pk = Ui.text(c, pkg, 11, Palette.TX2, false);
+            pk.setAlpha(0.6f);
+            item.addView(pk, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                    0, 12, 0, 0, 0));
+            if (selected) {
+                TextView tick = Ui.text(c, "\u2713", 16, Palette.ACC, true);
+                item.addView(tick, Ui.lpm(LayoutParams.WRAP_CONTENT,
+                        LayoutParams.WRAP_CONTENT, 0, 12, 0, 0, 0));
+            }
+            item.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    if (prefs != null) {
+                        prefs.setAmapPkg(pkg);
+                        refreshAmapPkgDesc();
+                        if (listener != null) listener.toast("高德控制包已切换：" + pkg);
+                    }
+                    dismissAmapPicker();
+                }
+            });
+            list.addView(item, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                    0, 0, i == 0 ? 0 : 8, 0, 0));
+        }
+
+        TextView empty = Ui.text(c, "未检测到其它高德包。装好其它高德车机版后再进来选择即可。",
+                11, Palette.TX2, false);
+        empty.setAlpha(0.5f);
+        list.addView(empty, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 14, 0, 0));
+
+        ViewGroup root = (host != null && host.overlayHost() != null)
+                ? host.overlayHost() : this;
+        root.addView(scrim, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        amapOverlay = scrim;
+    }
+
+    private void dismissAmapPicker() {
+        if (amapOverlay == null) return;
+        ViewGroup root = (ViewGroup) amapOverlay.getParent();
+        if (root != null) root.removeView(amapOverlay);
+        amapOverlay = null;
+    }
+
     /** v1.0.2 第 6 项：「锁定当前主页」行。开关同 rowToggle，但副文字要跟着主页变。 */
     private View lockRow(Context c) {
         LinearLayout r = Ui.row(c);
@@ -541,6 +731,17 @@ public class SettingsPage extends Page {
                 /* v1.0.2 第 6 项：锁定当前主页。重启保留由 Prefs 落盘保证。 */
                 prefs.setHomeLock(on);
                 if (listener != null) listener.onHomeLockChanged();
+                break;
+            case 4:
+                /* v2.9.9：极简页毛玻璃效果。 */
+                prefs.setMinimGlass(on);
+                io.github.ybshayu.ns.ui.minim.MinimSkin.setGlass(on);
+                if (listener != null) listener.onMinimGlassChanged();
+                break;
+            case 5:
+                /* v2.9.18：USB 随机播放，偏好持久化 + 立即下发 + 重插自愈。 */
+                io.github.ybshayu.ns.data.DataHub
+                        .get(switches[5].getContext()).setUsbShuffle(on);
                 break;
         }
         if (listener != null) {
@@ -983,8 +1184,9 @@ public class SettingsPage extends Page {
                     it.ok() ? Palette.GRN : it.core ? Palette.RED : Palette.AMB);
         }
 
-        /* 高德：装没装 + 最近一帧导航数据多久以前 */
-        if (!pkgInstalled(c, "com.autonavi.amapauto")) {
+        /* 高德：装没装 + 最近一帧导航数据多久以前（跟随所选控制包） */
+        String amapPkg = prefs == null ? Prefs.AMAP_PKG_OFFICIAL : prefs.getAmapPkg();
+        if (!pkgInstalled(c, amapPkg)) {
             setHealth(healthAmap, "未安装", Palette.RED);
         } else {
             long age = hub.guide.updatedMs == 0 ? -1
@@ -1006,6 +1208,7 @@ public class SettingsPage extends Page {
             String s = (w.city == null || w.city.length() == 0 ? "" : w.city + " ")
                     + w.temp + "°";
             if (min >= 0) s += " · " + min + " 分钟前";
+            if (w.locSrc != null && w.locSrc.length() > 0) s += " · " + w.locSrc;
             setHealth(healthWeather, s, min > 30 ? Palette.AMB : Palette.GRN);
         } else {
             setHealth(healthWeather, "不可用", Palette.AMB);
@@ -1018,8 +1221,11 @@ public class SettingsPage extends Page {
         setHealth(healthNet, net, (conn.wifi || conn.hotspot) ? Palette.GRN : Palette.AMB);
 
         boolean pos = hub.carPos.valid();
-        setHealth(healthGps, pos ? "已定位（高德）" : "无定位",
-                pos ? Palette.GRN : Palette.TX2);
+        String gpsTxt;
+        if (pos) gpsTxt = "已定位（高德）";
+        else if (w.locSrc != null && w.locSrc.length() > 0) gpsTxt = "天气定位源：" + w.locSrc;
+        else gpsTxt = "无高德定位";
+        setHealth(healthGps, gpsTxt, pos ? Palette.GRN : Palette.TX2);
 
         boolean logOn = FlightLog.get(c.getApplicationContext()).isLogEnabled();
         setHealth(healthLog, logOn ? "已开启" : "已关闭",
@@ -1085,6 +1291,9 @@ public class SettingsPage extends Page {
         setToggleState(switches[1], p.getNavInfoOn(0));
         setToggleState(switches[2], p.getNavInfoOn(1));
         setToggleState(switches[3], p.getHomeLock());
+        setToggleState(switches[4], p.getMinimGlass());
+        setToggleState(switches[5], p.getUsbShuffle());
+        refreshAmapPkgDesc();
         refreshSwatches();
         refreshCityChips();
     }

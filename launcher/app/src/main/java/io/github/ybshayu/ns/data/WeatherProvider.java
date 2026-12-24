@@ -5,10 +5,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.location.Location;
+import android.location.LocationListener;
 import android.location.LocationManager;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -19,8 +21,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 天气（高德）。
@@ -76,8 +80,31 @@ public final class WeatherProvider {
     public static final long STALE_MS = 12 * 60 * 60 * 1000L;
     /** 轮询周期：只做"该不该刷新"的判断，不发请求。 */
     private static final long POLL_MS = 60 * 1000L;
-    /** 定位结果多久算新鲜。 */
+    /* ---- v2.9.5 定位准确性改进 ---- */
+    /** 系统 last-known 直接可用（不必主动等 GPS）：GPS 10 分钟内 / 网络定位 2 分钟内。 */
+    private static final long KNOWN_GPS_OK_MS = 10 * 60 * 1000L;
+    private static final long KNOWN_NET_OK_MS = 2 * 60 * 1000L;
+    /** 主动定位失败时，last-known 兜底的最大年龄。 */
     private static final long LOC_FRESH_MS = 30 * 60 * 1000L;
+    /** 后台主动单点定位等待上限（只堵后台线程，不卡 UI）。v2.9.15：9s→16s，车机冷启动 GPS 定位更慢。 */
+    private static final long FIX_WAIT_MS = 16000L;
+    /** v2.9.15：上次真实定位（高德/GPS/网络）最多复用多久；比跨省错乱的 IP 定位可靠得多。 */
+    private static final long LAST_FIX_MAX_AGE_MS = 12 * 60 * 60 * 1000L;
+
+    /** v2.9.15：定位诊断（网络诊断浮层 / 飞行日志用）。 */
+    public static volatile String diagStatus = "尚未定位";
+    public static volatile String diagResult = "";
+
+    public static String diagStatus() {
+        return diagStatus;
+    }
+
+    public static String diagResult() {
+        return diagResult;
+    }
+    /** 高德 10001 车辆位置：60s 内直接当主定位；10 分钟内仍可作次选（停车未导航时比 IP 可靠）。 */
+    private static final long AMAP_FRESH_MS = 60000L;
+    private static final long AMAP_CITY_OK_MS = 10 * 60 * 1000L;
 
     private final DataHub hub;
     private final Handler main;
@@ -217,16 +244,17 @@ public final class WeatherProvider {
 
     /** v1.9.30：优先高德 10001 车辆位置，其次系统 GPS/网络。返回 {lon, lat}。 */
     private double[] currentLocation() {
-        double[] ll = amapLocation();
-        if (ll == null) ll = lastLocation();
+        double[] ll = amapLocation(AMAP_FRESH_MS);
+        if (ll == null) ll = lastLocation(KNOWN_GPS_OK_MS, KNOWN_NET_OK_MS);
         return ll;
     }
 
-    private double[] amapLocation() {
+    /** 高德 10001 车辆位置（GCJ-02）。maxAgeMs 控制新鲜度。 */
+    private double[] amapLocation(long maxAgeMs) {
         DataHub.CarPos p = hub.carPos;
         synchronized (p) {
             if (!p.valid()) return null;
-            if (SystemClock.elapsedRealtime() - p.updatedMs > 60000) return null;
+            if (SystemClock.elapsedRealtime() - p.updatedMs > maxAgeMs) return null;
             return new double[]{p.lon, p.lat};
         }
     }
@@ -301,19 +329,44 @@ public final class WeatherProvider {
         int[] cands;
         String city;
         double[] usedPos = null;
+        String locSrc = "";
         int manual = prefs.getWeatherManualAdcode();
         if (manual > 0) {
             cands = new int[]{manual};
             city = prefs.getWeatherManualName();
+            locSrc = "手动";
         } else {
-            /* v1.9.30：优先高德 10001 的车辆经纬度（和 regeo 同一坐标系），
-             * 其次系统 GPS/网络，最后才 IP。实车日志里 ip-api.com 的 DNS 是失败的，
-             * 所以 ipapi.co 放在前面。 */
+            /* v2.9.5 定位优先级（解决"定位不准"）：
+             *   1) 高德 10001 车辆经纬度，60s 内（导航/巡航时就是车实际位置，GCJ-02）
+             *   2) 系统定位：够新的 last-known 直接用；否则后台主动单点定位
+             *      （GPS + 网络，最多等 9s；GPS 优先，WGS-84 → GCJ-02）
+             *   3) 高德 10001 位置 10 分钟内的旧值（停车后比 IP 准）
+             *   4) IP 定位（出口 IP 常落在省会/运营商机房，只作最后手段）
+             *   5) 上次成功用的 adcode（定位全失败时兜底）
+             */
+            diagStatus = locStatusLine();
             String src = "高德";
-            double[] ll = amapLocation();
+            double[] ll = amapLocation(AMAP_FRESH_MS);
             if (ll == null) {
-                src = "GPS";
-                ll = lastLocation();
+                SysFix fix = systemFix();
+                if (fix != null) {
+                    ll = new double[]{fix.lon, fix.lat};
+                    src = fix.src;
+                }
+            }
+            if (ll == null) {
+                ll = amapLocation(AMAP_CITY_OK_MS);
+                if (ll != null) src = "高德(旧)";
+            }
+            if (ll == null) {
+                /* v2.9.15：上次真实定位（高德/GPS/网络）12 小时内可复用，
+                 * 避免车机 GPS 偶发失败时掉到 IP 被跨省识别（唐山→深圳/石家庄）。 */
+                String[] cachedSrc = new String[1];
+                double[] oldFix = lastRealFix(cachedSrc);
+                if (oldFix != null) {
+                    ll = oldFix;
+                    src = cachedSrc[0];
+                }
             }
             if (ll == null) {
                 src = "IP(ipapi.co)";
@@ -323,6 +376,7 @@ public final class WeatherProvider {
                 src = "IP(ip-api)";
                 ll = ipLocation();
             }
+            locSrc = src;
 
             if (ll == null) {
                 /* 定不了位：退回上次成功用的 adcode，总比没有强 */
@@ -330,6 +384,7 @@ public final class WeatherProvider {
                 if (cached > 0) {
                     cands = new int[]{cached};
                     city = prefs.getWeatherCity();
+                    locSrc = "上次城市";
                     hub.logPublic("WEA", "定位失败 → 用上次的 adcode=" + cached);
                 } else {
                     hub.logPublic("WEA", "定位失败且没有历史 adcode，天气不可用");
@@ -343,6 +398,7 @@ public final class WeatherProvider {
                     if (cached > 0) {
                         cands = new int[]{cached};
                         city = prefs.getWeatherCity();
+                        locSrc = "上次城市";
                         hub.logPublic("WEA", "反查失败 → 用上次的 adcode=" + cached);
                     } else {
                         return "定位解析失败，天气不可用";
@@ -353,6 +409,13 @@ public final class WeatherProvider {
                     cands = candidates(re);
                     if (cands.length == 0) return "定位解析失败，天气不可用";
                     usedPos = ll;
+                    if (locSrc.startsWith("高德") || locSrc.startsWith("GPS")
+                            || locSrc.startsWith("网络")) {
+                        saveLastFix(ll[0], ll[1], locSrc);
+                    }
+                    diagResult = "定位源=" + locSrc + " · "
+                            + String.format(java.util.Locale.US, "%.4f,%.4f", ll[1], ll[0])
+                            + (city != null && city.length() > 0 ? " → " + city : "");
                 }
             }
         }
@@ -363,6 +426,9 @@ public final class WeatherProvider {
             String body = httpGet(URL_WEATHER + adcode);
             if (body == null) return "天气获取失败（网络）";
             if (parseWeather(body, city)) {
+                synchronized (hub.weather) {
+                    hub.weather.locSrc = locSrc == null ? "" : locSrc;
+                }
                 prefs.setWeatherAdcode(adcode);
                 prefs.setWeatherCity(city == null ? "" : city);
                 persistCache();
@@ -376,7 +442,8 @@ public final class WeatherProvider {
                         + hub.weather.tempMax + "° (" + hub.weather.reportTime
                         + ", adcode=" + adcode + ")");
                 return "天气已更新：" + city + " " + hub.weather.temp + "° "
-                        + hub.weather.text;
+                        + hub.weather.text
+                        + (locSrc.length() > 0 ? "（定位源：" + locSrc + "）" : "");
             }
         }
         hub.logPublic("WEA", "天气接口没有该城市的返回，adcode 候选=" + cands.length);
@@ -385,30 +452,282 @@ public final class WeatherProvider {
 
     /* ---------- 定位 ---------- */
 
+    /** 系统 last-known 位置（不阻塞）。优先 GPS，其次网络；按各自允许的年龄过滤。 */
+    private double[] lastLocation(long gpsMaxAge, long netMaxAge) {
+        Location l = lastKnownBest(gpsMaxAge, netMaxAge);
+        return l == null ? null : new double[]{l.getLongitude(), l.getLatitude()};
+    }
+
     /**
-     * 系统上次已知位置。车机的 GPS 是否对第三方开放没有实车结论，
-     * 所以这里只读"已知位置"（不订阅更新，避免在车机上拉起一个可能永远不回调的监听），
-     * 拿不到就交给 IP 定位。
+     * v2.9.5：在各 provider 的 last-known 里挑最可信的。
+     * 旧实现按 GPS → 网络顺序取第一个 30 分钟内的值，会出现"25 分钟前 GPS 旧位置
+     * 压过 10 秒前的网络定位"的情况；现在 GPS（在年龄内）优先于网络，同类取更新者。
      */
-    private double[] lastLocation() {
+    private Location lastKnownBest(long gpsMaxAge, long netMaxAge) {
         try {
             LocationManager lm = (LocationManager) ctx.getSystemService(Context.LOCATION_SERVICE);
             if (lm == null) return null;
-            String[] providers = {LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER};
             long now = System.currentTimeMillis();
+            Location best = null;
+            boolean bestGps = false;
+            String[] providers = {LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER};
             for (String p : providers) {
-                Location l = null;
+                Location l;
                 try {
                     l = lm.getLastKnownLocation(p);
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    continue;
                 }
                 if (l == null) continue;
-                if (now - l.getTime() > LOC_FRESH_MS) continue;
-                return new double[]{l.getLongitude(), l.getLatitude()};
+                long age = now - l.getTime();
+                boolean gps = LocationManager.GPS_PROVIDER.equals(p);
+                if (age > (gps ? gpsMaxAge : netMaxAge)) continue;
+                if (age < -5 * 60 * 1000L) continue;   // 时钟乱跳产生的未来时间不采信
+                if (best == null || (gps && !bestGps)
+                        || (gps == bestGps && l.getTime() > best.getTime())) {
+                    best = l;
+                    bestGps = gps;
+                }
+            }
+            return best;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static final class SysFix {
+        double lat, lon;
+        String src;
+    }
+
+    /**
+     * v2.9.5：系统定位（后台线程调用）。
+     * 先用够新的 last-known，免得每次刷新都干等 GPS；否则主动请求一次单点定位：
+     * GPS + 网络同时挂着，GPS 到达立刻用；只有网络则先记下，等满 FIX_WAIT_MS 仍无 GPS
+     * 再用网络；都失败退回 30 分钟内的旧 last-known。GPS 原始坐标 WGS-84 转 GCJ-02
+     * 再交给高德 regeo（偏移 300~600m，跨区/跨市边界时会影响归属）。
+     */
+    private SysFix systemFix() {
+        if (android.os.Build.VERSION.SDK_INT >= 23
+                && !hasPerm(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                && !hasPerm(android.Manifest.permission.ACCESS_COARSE_LOCATION)) {
+            hub.logPublic("WEA", "无定位权限（FINE/COARSE 均未授予）→ 跳过系统定位，只能 IP");
+            return null;
+        }
+        Location known = lastKnownBest(KNOWN_GPS_OK_MS, KNOWN_NET_OK_MS);
+        if (known != null) return toFix(known);
+        SysFix active = activeFix();
+        if (active != null) return active;
+        Location old = lastKnownBest(LOC_FRESH_MS, LOC_FRESH_MS);
+        if (old != null) {
+            SysFix f = toFix(old);
+            if (f != null) f.src = f.src + "(旧)";
+            return f;
+        }
+        return null;
+    }
+
+    private static SysFix toFix(Location l) {
+        if (l == null) return null;
+        double lat = l.getLatitude(), lon = l.getLongitude();
+        if (lat < -90 || lat > 90 || lon < -180 || lon > 180 || (lat == 0 && lon == 0)) return null;
+        SysFix f = new SysFix();
+        boolean gps = LocationManager.GPS_PROVIDER.equals(l.getProvider());
+        if (gps && !outOfChina(lat, lon)) {
+            double[] g = wgs84ToGcj02(lon, lat);
+            f.lon = g[0];
+            f.lat = g[1];
+        } else {
+            f.lon = lon;
+            f.lat = lat;
+        }
+        f.src = gps ? "GPS" : "网络";
+        return f;
+    }
+
+    /** 主动单点定位：阻塞后台线程最多 FIX_WAIT_MS；系统回调走主线程 Looper。 */
+    private SysFix activeFix() {
+        LocationManager lm;
+        try {
+            lm = (LocationManager) ctx.getSystemService(Context.LOCATION_SERVICE);
+        } catch (Throwable t) {
+            return null;
+        }
+        if (lm == null) return null;
+        final CountDownLatch latch = new CountDownLatch(1);
+        final Location[] gpsGot = new Location[1];
+        final Location[] netGot = new Location[1];
+        final boolean[] gpsAsked = new boolean[1];
+        final boolean[] netAsked = new boolean[1];
+        LocationListener li = new LocationListener() {
+            public void onLocationChanged(Location loc) {
+                if (loc == null) return;
+                if (LocationManager.GPS_PROVIDER.equals(loc.getProvider())) {
+                    gpsGot[0] = loc;
+                    latch.countDown();
+                } else {
+                    Location prev = netGot[0];
+                    if (prev == null || loc.getTime() > prev.getTime()) netGot[0] = loc;
+                    if (!gpsAsked[0]) latch.countDown();   // 没挂 GPS 时，网络结果一到就走
+                }
+            }
+
+            public void onStatusChanged(String provider, int status, android.os.Bundle extras) {
+            }
+
+            public void onProviderEnabled(String provider) {
+            }
+
+            public void onProviderDisabled(String provider) {
+            }
+        };
+        boolean gpsOn = false, netOn = false;
+        try {
+            gpsOn = lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
+            netOn = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (gpsOn) {
+                lm.requestSingleUpdate(LocationManager.GPS_PROVIDER, li, Looper.getMainLooper());
+                gpsAsked[0] = true;
+            }
+        } catch (Throwable t) {
+            gpsAsked[0] = false;
+            hub.logPublic("WEA", "GPS 单点请求异常：" + t.getClass().getSimpleName());
+        }
+        try {
+            if (netOn) {
+                lm.requestSingleUpdate(LocationManager.NETWORK_PROVIDER, li, Looper.getMainLooper());
+                netAsked[0] = true;
+            }
+        } catch (Throwable t) {
+            netAsked[0] = false;
+        }
+        if (!gpsAsked[0] && !netAsked[0]) {
+            hub.logPublic("WEA", "主动定位未发起：GPS开=" + gpsOn + " 网络定位开=" + netOn);
+            return null;
+        }
+        hub.logPublic("WEA", "系统定位：last-known 不够新，主动单点定位（GPS="
+                + gpsAsked[0] + " 网络=" + netAsked[0] + "，最多等 "
+                + (FIX_WAIT_MS / 1000) + "s）");
+        try {
+            latch.await(FIX_WAIT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+        }
+        try {
+            lm.removeUpdates(li);
+        } catch (Throwable ignored) {
+        }
+        Location r = gpsGot[0] != null ? gpsGot[0] : netGot[0];
+        hub.logPublic("WEA", "主动定位结束：GPS=" + (gpsGot[0] != null ? "有" : "无")
+                + " 网络=" + (netGot[0] != null ? "有" : "无")
+                + (r == null ? "（超时/无信号）" : ""));
+        return r == null ? null : toFix(r);
+    }
+
+    /** v2.9.15：运行时权限检查（反射避开 API 19 编译期限制）。 */
+    private boolean hasPerm(String perm) {
+        try {
+            if (android.os.Build.VERSION.SDK_INT < 23) return true;
+            Object r = ctx.getClass().getMethod("checkSelfPermission", String.class)
+                    .invoke(ctx, perm);
+            return r instanceof Integer
+                    && ((Integer) r).intValue() == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            return true;   // 查询失败不拦着，让定位调用自己报错
+        }
+    }
+
+    /** 权限 / 定位开关 / 高德位置状态，一行给诊断页和日志看。 */
+    private String locStatusLine() {
+        String fine = hasPerm(android.Manifest.permission.ACCESS_FINE_LOCATION) ? "有" : "无";
+        String coarse = hasPerm(android.Manifest.permission.ACCESS_COARSE_LOCATION) ? "有" : "无";
+        boolean gpsOn = false, netOn = false;
+        try {
+            LocationManager lm = (LocationManager) ctx.getSystemService(Context.LOCATION_SERVICE);
+            if (lm != null) {
+                gpsOn = lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
+                netOn = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
             }
         } catch (Throwable ignored) {
         }
-        return null;
+        String amap = amapLocation(AMAP_FRESH_MS) != null ? "有" : "无";
+        return "权限 FINE=" + fine + " COARSE=" + coarse + " · 系统GPS=" + (gpsOn ? "开" : "关")
+                + " 网络定位=" + (netOn ? "开" : "关") + " · 高德位置=" + amap;
+    }
+
+    /** 保存上次真实定位："lon,lat,wallTimeMs,src"。 */
+    private void saveLastFix(double lon, double lat, String src) {
+        try {
+            prefs.setWeatherLastFix(lon + "," + lat + "," + System.currentTimeMillis() + ","
+                    + (src == null ? "" : src));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 读取上次真实定位（12 小时内）；不是 IP、不是手动城市。 */
+    private double[] lastRealFix(String[] srcOut) {
+        try {
+            String s = prefs.getWeatherLastFix();
+            if (s == null || s.length() == 0) return null;
+            String[] p = s.split(",");
+            if (p.length < 4) return null;
+            double lon = Double.parseDouble(p[0]);
+            double lat = Double.parseDouble(p[1]);
+            long at = Long.parseLong(p[2]);
+            long age = System.currentTimeMillis() - at;
+            if (age < 0 || age > LAST_FIX_MAX_AGE_MS) return null;
+            if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+            if (srcOut != null && srcOut.length > 0) {
+                srcOut[0] = p[3] + "(上次定位)";
+            }
+            return new double[]{lon, lat};
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static boolean outOfChina(double lat, double lon) {
+        return lon < 72.004 || lon > 137.8347 || lat < 0.8293 || lat > 55.8271;
+    }
+
+    /** WGS-84 → GCJ-02（GPS 原始坐标 → 高德 regeo 用的火星坐标）。 */
+    private static double[] wgs84ToGcj02(double lon, double lat) {
+        double a = 6378245.0, ee = 0.00669342162296594323;
+        double dLat = transformLat(lon - 105.0, lat - 35.0);
+        double dLon = transformLon(lon - 105.0, lat - 35.0);
+        double radLat = lat / 180.0 * Math.PI;
+        double magic = Math.sin(radLat);
+        magic = 1 - ee * magic * magic;
+        double sqrtMagic = Math.sqrt(magic);
+        dLat = (dLat * 180.0) / ((a * (1 - ee)) / (magic * sqrtMagic) * Math.PI);
+        dLon = (dLon * 180.0) / (a / sqrtMagic * Math.cos(radLat) * Math.PI);
+        return new double[]{lon + dLon, lat + dLat};
+    }
+
+    private static double transformLat(double x, double y) {
+        double ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y
+                + 0.2 * Math.sqrt(Math.abs(x));
+        ret += (20.0 * Math.sin(6.0 * x * Math.PI) + 20.0 * Math.sin(2.0 * x * Math.PI))
+                * 2.0 / 3.0;
+        ret += (20.0 * Math.sin(y * Math.PI) + 40.0 * Math.sin(y / 3.0 * Math.PI))
+                * 2.0 / 3.0;
+        ret += (160.0 * Math.sin(y / 12.0 * Math.PI) + 320 * Math.sin(y * Math.PI / 30.0))
+                * 2.0 / 3.0;
+        return ret;
+    }
+
+    private static double transformLon(double x, double y) {
+        double ret = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y
+                + 0.1 * Math.sqrt(Math.abs(x));
+        ret += (20.0 * Math.sin(6.0 * x * Math.PI) + 20.0 * Math.sin(2.0 * x * Math.PI))
+                * 2.0 / 3.0;
+        ret += (20.0 * Math.sin(x * Math.PI) + 40.0 * Math.sin(x / 3.0 * Math.PI))
+                * 2.0 / 3.0;
+        ret += (150.0 * Math.sin(x / 12.0 * Math.PI) + 300.0 * Math.sin(x / 30.0 * Math.PI))
+                * 2.0 / 3.0;
+        return ret;
     }
 
     /** IP 定位（不需要权限，车机走热点/4G 时按出口 IP 判城市）。 */

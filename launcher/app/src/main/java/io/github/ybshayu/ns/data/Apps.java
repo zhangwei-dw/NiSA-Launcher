@@ -49,11 +49,29 @@ public final class Apps {
             new App("桌面设置", "本应用设置", SELF, IconPaths.SLIDERS),
     };
 
+    /**
+     * 当前高德入口（v-custom）：包名跟随设置里的「高德控制包」，
+     * 让「打开高德」「回家/公司」拉起与控制的是同一个包。
+     */
+    public static App amap(android.content.Context c) {
+        String pkg = AmapControl.targetPkg(c);
+        return new App("高德导航", "车机版 9.1 · 实时路况", pkg, IconPaths.NAV);
+    }
+
+    /** 把「官方包」占位符解析为当前设置选中的高德包；其它包原样返回。 */
+    private static String resolve(android.content.Context c, String pkg) {
+        if (pkg == null) return null;
+        if (Prefs.AMAP_PKG_OFFICIAL.equals(pkg) && c != null) {
+            return AmapControl.targetPkg(c);
+        }
+        return pkg;
+    }
+
     /** 应用是否装在车上。 */
     public static boolean installed(android.content.Context c, App a) {
         if (a.pkg == null) return false;
         try {
-            c.getPackageManager().getPackageInfo(a.pkg, 0);
+            c.getPackageManager().getPackageInfo(resolve(c, a.pkg), 0);
             return true;
         } catch (Throwable t) {
             return false;
@@ -80,7 +98,7 @@ public final class Apps {
 
     public static android.content.Intent launch(android.content.Context c, App a) {
         if (a.pkg == null) return null;
-        android.content.Intent i = c.getPackageManager().getLaunchIntentForPackage(a.pkg);
+        android.content.Intent i = c.getPackageManager().getLaunchIntentForPackage(resolve(c, a.pkg));
         if (i == null) return null;
         i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
                 | android.content.Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);

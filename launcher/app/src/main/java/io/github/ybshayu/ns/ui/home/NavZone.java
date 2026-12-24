@@ -213,6 +213,21 @@ public class NavZone extends FrameLayout {
         DataHub.Guide g = hub.guide;
         boolean navigating = hub.navigating();
 
+        if (hideFloating) {
+            /* v2.9.10（信息页）：隐藏「导航悬浮卡」——红绿灯倒计时、大导航条（转向+路名+距离+剩余）、
+             * 电子眼/车速条全部收起；车道/路况卡与左下天气/时钟保留并照常每秒更新。 */
+            if (navStrip.getVisibility() != GONE) navStrip.setVisibility(GONE);
+            if (lamp.getVisibility() != GONE) {
+                lamp.setVisibility(GONE);
+                lamp.hide();
+            }
+            if (infoCard.getVisibility() != GONE) infoCard.setVisibility(GONE);
+            updateLanes(hub);
+            updateTmc(hub, navigating);
+            syncLeftStack();
+            return;
+        }
+
         /* ---- 导航条：可见性 / 陈旧淡化，由状态机决定 ---- */
         int vis = navVisibility(hub, g);
         navStrip.setVisibility(vis < 0 ? GONE : VISIBLE);
@@ -288,6 +303,20 @@ public class NavZone extends FrameLayout {
 
     /* v2.4.4：用户在设置里关掉「显示导航/巡航信息」时整块不显示也不刷新。 */
     private boolean userEnabled = true;
+
+    /** v2.9.10：信息页专用——隐藏导航悬浮卡（红绿灯 + 大导航条 + 电子眼条），只留车道/路况。 */
+    private boolean hideFloating;
+
+    public void setHideFloating(boolean hide) {
+        hideFloating = hide;
+        if (hide) {
+            navStrip.setVisibility(GONE);
+            lamp.setVisibility(GONE);
+            lamp.hide();
+            infoCard.setVisibility(GONE);
+            syncLeftStack();
+        }
+    }
 
     /** 设置页开关：整块导航区（导航条 + 红绿灯 + 车道 + 路况 + 电子眼）是否显示。 */
     public void setUserEnabled(boolean on) {

@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>NiSA 第二屏 · 巡航信息板（v2.9.19 版式预览）</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background:#0b0d14; color:#f2f5f9; font-family:"PingFang SC","Microsoft YaHei",-apple-system,sans-serif;
+         display:flex; flex-direction:column; align-items:center; padding:24px; }
+  .hint { font-size:13px; color:#8894aa; margin-bottom:14px; letter-spacing:.4px; }
+  .hint b { color:#5ab6ff; }
+  .stage { width:1280px; height:720px; position:relative; overflow:hidden; border-radius:14px;
+           background:linear-gradient(150deg,#141a31 0%,#1d2040 42%,#3b2340 100%);
+           box-shadow:0 24px 70px rgba(0,0,0,.6); transform-origin:top center; }
+  .mount { position:absolute; inset:0; pointer-events:none; }
+  .glass { position:absolute; border-radius:18px; background:rgba(40,48,90,.36);
+           border:1.5px solid rgba(255,255,255,.20); }
+  .chip { background:rgba(28,34,56,.70); border:1px solid rgba(255,255,255,.16); border-radius:12px; }
+
+  /* 顶栏（全局 StatusBar，三页常驻） */
+  .bar { position:absolute; left:0; top:0; width:1280px; height:60px; display:flex; align-items:center;
+         padding:0 32px; font-size:18px; color:#dce4f2; }
+  .bar .icons { display:flex; gap:22px; align-items:center; opacity:.9; }
+  .bar .ico { width:18px; height:18px; border:2px solid #dce4f2; border-radius:4px; }
+  .bar .ico.round { border-radius:50%; }
+  .bar .city { margin-left:34px; color:#aeb9ce; font-size:17px; }
+  .bar .clock { position:absolute; left:50%; transform:translateX(-50%); display:flex; align-items:baseline; gap:12px; }
+  .bar .clock b { font-size:30px; font-weight:700; letter-spacing:1px; }
+  .bar .clock span { font-size:17px; color:#c3cddd; }
+  .bar .right { margin-left:auto; display:flex; gap:10px; align-items:center; font-size:15px; }
+  .pill { border-radius:20px; padding:6px 14px; background:rgba(255,255,255,.08); color:#c3cddd; }
+  .pill.cruise { color:#7ee2a8; }
+  .pill.cruise i { display:inline-block; width:7px; height:7px; border-radius:50%; background:#34c77b; margin-right:7px; }
+
+  /* 三方向灯组胶囊 */
+  .cap { position:absolute; top:68px; height:92px; width:173.3px; border-radius:46px;
+         border:2px solid rgba(255,255,255,.40); display:flex; align-items:center; padding:0 18px;
+         box-shadow:inset 0 2px 10px rgba(255,255,255,.18); }
+  .cap.red { background:linear-gradient(180deg,#ff6a4a,#d63026); }
+  .cap.green { background:linear-gradient(180deg,#49dd8d,#12a15a); }
+  .cap.dim { background:linear-gradient(180deg,#39415e,#282e48); border-color:rgba(255,255,255,.13); }
+  .cap .num { font-size:56px; font-weight:800; font-style:italic; line-height:1; }
+  .cap .lab { position:absolute; left:100px; bottom:16px; font-size:22px; font-weight:700; }
+  .cap .arr { position:absolute; right:18px; top:14px; font-size:26px; line-height:1; opacity:.92; }
+
+  /* 车道面板 */
+  .lane { position:absolute; left:20px; top:170px; width:540px; height:92px; display:flex;
+          align-items:center; justify-content:center; gap:22px; }
+  .lane svg { width:42px; height:56px; }
+
+  /* 车速面板 */
+  .speed { position:absolute; left:20px; top:272px; width:540px; height:228px;
+           background:rgba(52,58,104,.40); overflow:hidden; }
+  .speed .hill { position:absolute; bottom:0; width:0; height:0; }
+  .speed .big { position:absolute; left:70px; top:36px; font-size:104px; font-weight:800; font-style:italic;
+                color:#5ab6ff; line-height:1; }
+  .speed .kmh { position:absolute; left:250px; top:104px; font-size:26px; font-weight:700; color:#c9d6e8; }
+  .speed .limit { position:absolute; right:26px; top:28px; width:60px; height:60px; border-radius:50%;
+                  background:#f7f9fc; border:7px solid #e5362b; display:flex; align-items:center;
+                  justify-content:center; color:#1a1f2b; font-size:34px; font-weight:800; }
+  .speed .eye { position:absolute; left:12px; bottom:12px; width:516px; height:42px; border-radius:21px;
+                background:#f04a3c; display:flex; align-items:center; justify-content:space-between;
+                padding:0 8px 0 18px; font-size:22px; font-weight:700; }
+  .speed .eye .d { background:rgba(255,255,255,.30); border-radius:15px; padding:4px 18px; font-size:20px; }
+
+  /* 天气卡 */
+  .wea { position:absolute; left:20px; top:510px; width:540px; height:184px;
+         background:rgba(42,41,71,.44); padding:22px 24px; }
+  .wea .row { display:flex; align-items:center; gap:14px; }
+  .wea .temp { font-size:54px; font-weight:800; line-height:1; }
+  .wea .txt { font-size:22px; font-weight:700; margin-top:16px; }
+  .wea .sub { font-size:17px; color:#aeb9ce; margin-top:12px; }
+  .wea .btns { display:flex; gap:16px; margin-top:20px; }
+  .wea .btns div { width:161.3px; height:42px; border-radius:12px; display:flex; align-items:center;
+                   justify-content:center; font-size:20px; font-weight:700; color:#aeb9ce; }
+
+  /* 导航数据卡 */
+  .nav { position:absolute; left:572px; top:68px; width:688px; height:218px;
+         background:rgba(28,36,64,.29); padding:14px 16px; }
+  .nav .head { display:flex; align-items:center; }
+  .nav .logo { width:50px; height:50px; border-radius:14px; background:#123b6b; display:flex;
+               align-items:center; justify-content:center; color:#5ab6ff; font-size:30px; font-weight:800; }
+  .nav .road { font-size:38px; font-weight:800; margin-left:14px; }
+  .nav .state { margin-left:auto; font-size:20px; font-weight:700; color:#aeb9ce; }
+  .nav .src { font-size:17px; color:#7c8aa6; margin-top:8px; margin-left:4px; }
+  .nav .chips { display:flex; gap:10px; margin-top:12px; }
+  .nav .chips div { flex:1; height:48px; display:flex; align-items:center; padding:0 12px; gap:10px; }
+  .nav .chips b { font-size:30px; font-weight:800; }
+  .nav .chips span { margin-left:auto; font-size:17px; color:#aeb9ce; }
+  .nav .laneRow { display:flex; align-items:center; margin-top:14px; gap:4px; height:40px; }
+  .nav .laneRow .on { width:36px; height:40px; border-radius:8px; background:rgba(44,127,214,.20);
+                      border:1.5px solid #5ab6ff; display:flex; align-items:center; justify-content:center; }
+  .nav .laneRow .off { width:36px; height:40px; display:flex; align-items:center; justify-content:center; }
+  .nav .laneRow svg { width:26px; height:32px; }
+  .nav .advice { margin-left:auto; font-size:19px; font-weight:700; }
+  .nav .cam { margin-top:8px; display:inline-block; padding:4px 12px; border-radius:10px;
+              background:rgba(229,72,63,.20); border:1px solid rgba(255,107,95,.40);
+              color:#ffb4ac; font-size:17px; font-weight:700; }
+
+  /* 音乐卡 */
+  .music { position:absolute; left:572px; top:296px; width:688px; height:398px;
+           background:rgba(12,34,48,.89); padding:30px; }
+  .cover { position:absolute; left:30px; top:30px; width:250px; height:250px; border-radius:16px;
+           background:#123442; overflow:hidden; display:flex; align-items:center; justify-content:center; }
+  .cover svg { position:absolute; inset:0; width:250px; height:250px; opacity:.10; }
+  .cover .note { position:relative; font-size:120px; color:#9fd0ff; line-height:1; }
+  .music .tx { position:absolute; left:316px; }
+  .music .title { top:38px; font-size:40px; font-weight:800; }
+  .music .artist { top:86px; font-size:21px; color:#aeb9ce; }
+  .music .lyric { top:180px; font-size:22px; font-weight:700; color:#9fd0ff; }
+  .music .track { top:228px; left:316px; width:342px; height:5px; border-radius:3px; background:rgba(255,255,255,.20); }
+  .music .track i { display:block; width:52%; height:100%; border-radius:3px; background:#5ab6ff; }
+  .music .t1 { top:250px; font-size:18px; color:#aeb9ce; }
+  .music .t2 { top:250px; left:628px; font-size:18px; color:#aeb9ce; }
+  .music .foot { bottom:24px; font-size:16px; color:#7c8aa6; }
+</style>
+</head>
+<body>
+<div class="hint">NiSA 第二屏 · 巡航信息板 <b>v2.9.19</b> 版式预览（1280×720 设计空间，非真机截图）。胶囊数字来自「已导入巡航补丁」高德的 <b>lightsData</b> 灯组。</div>
+<div class="stage" id="stage">
+  <svg class="mount" viewBox="0 0 1280 720" preserveAspectRatio="none">
+    <polygon points="0,470 160,330 300,430 470,300 680,470 680,720 0,720" fill="#2b3f72" opacity=".20"/>
+    <polygon points="760,560 980,400 1180,530 1280,450 1280,720 760,720" fill="#1b2852" opacity=".15"/>
+  </svg>
+
+  <!-- 全局顶栏 -->
+  <div class="bar">
+    <div class="icons"><div class="ico"></div><div class="ico"></div><div class="ico"></div><div class="ico round"></div><div class="ico round" style="border-color:#ffb13d"></div></div>
+    <div class="city">◎ 台州</div>
+    <div class="clock"><b>10:26</b><span>12月24日 周四</span></div>
+    <div class="right"><div class="pill cruise"><i></i>巡航中</div><div class="pill">WiFi　热点　蓝牙</div></div>
+  </div>
+
+  <!-- 三方向灯组 -->
+  <div class="cap red"   style="left:20px"><span class="num">17</span><span class="lab">左转</span><span class="arr">↰</span></div>
+  <div class="cap red"   style="left:203.3px"><span class="num">18</span><span class="lab">直行</span><span class="arr">↑</span></div>
+  <div class="cap green" style="left:386.7px"><span class="num">25</span><span class="lab">右转</span><span class="arr">→</span></div>
+
+  <!-- 车道 -->
+  <div class="glass lane">
+    <svg viewBox="0 0 40 56"><path d="M20 50V14M12 22l8-8 8 8" stroke="#b8c4d8" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <svg viewBox="0 0 40 56"><path d="M20 50V8M12 16l8-8 8 8" stroke="#5ab6ff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <svg viewBox="0 0 40 56"><path d="M20 50V8M12 16l8-8 8 8" stroke="#5ab6ff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <svg viewBox="0 0 40 56"><path d="M20 50V20l14-10M28 2l6 8-6 8" stroke="#b8c4d8" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <svg viewBox="0 0 40 56"><path d="M20 50V20l14-10" stroke="#b8c4d8" stroke-width="3" fill="none" stroke-linecap="round"/></svg>
+  </div>
+
+  <!-- 车速 -->
+  <div class="glass speed">
+    <div class="big">62</div><div class="kmh">km/h</div><div class="limit">60</div>
+    <div class="eye"><span>▲　电子眼 · 限速 60</span><span class="d">120m</span></div>
+  </div>
+
+  <!-- 天气 -->
+  <div class="glass wea">
+    <div class="row">
+      <svg width="46" height="40" viewBox="0 0 46 40"><path d="M10 30a9 9 0 0 1 1-18 13 13 0 0 1 24 3 8 8 0 0 1 1 15z" fill="none" stroke="#f2f5f9" stroke-width="3"/></svg>
+      <span class="temp">18°</span><span class="txt">晴</span>
+    </div>
+    <div class="sub">8°–16° · 东北风 3级 · 13:00 更新</div>
+    <div class="btns"><div class="chip">搜索</div><div class="chip">回家</div><div class="chip">公司</div></div>
+  </div>
+
+  <!-- 导航巡航数据 -->
+  <div class="glass nav">
+    <div class="head"><div class="logo">▲</div><div class="road">市府大道</div><div class="state">巡航中 · 62 km/h</div></div>
+    <div class="src">巡航数据来自内置导航包 · 高德 9.1.87 精简版</div>
+    <div class="chips">
+      <div class="chip"><b>62</b><span>km/h 车速</span></div>
+      <div class="chip"><b>60</b><span>限速</span></div>
+      <div class="chip"><b>120</b><span>米到路口</span></div>
+      <div class="chip"><b>18</b><span>秒 红灯</span></div>
+    </div>
+    <div class="laneRow">
+      <div class="off"><svg viewBox="0 0 40 56"><path d="M20 50V20L6 10M14 2 6 10l8 8" stroke="#b8c4d8" stroke-width="3" fill="none"/></svg></div>
+      <div class="on"><svg viewBox="0 0 40 56"><path d="M20 50V8M12 16l8-8 8 8" stroke="#5ab6ff" stroke-width="3" fill="none"/></svg></div>
+      <div class="on"><svg viewBox="0 0 40 56"><path d="M20 50V8M12 16l8-8 8 8" stroke="#5ab6ff" stroke-width="3" fill="none"/></svg></div>
+      <div class="off"><svg viewBox="0 0 40 56"><path d="M20 50V20l14-10M28 2l6 8-6 8" stroke="#b8c4d8" stroke-width="3" fill="none"/></svg></div>
+      <div class="off"><svg viewBox="0 0 40 56"><path d="M20 50V20l14-10" stroke="#b8c4d8" stroke-width="3" fill="none"/></svg></div>
+      <div class="advice">请走第 2、3 车道</div>
+    </div>
+    <div class="cam">电子眼 120 米 · 限速 60</div>
+  </div>
+
+  <!-- 音乐 -->
+  <div class="glass music">
+    <div class="cover">
+      <svg viewBox="0 0 250 250"><g fill="none" stroke="#7fd8ee" stroke-width="2"><circle cx="125" cy="125" r="17"/><circle cx="125" cy="125" r="34"/><circle cx="125" cy="125" r="51"/><circle cx="125" cy="125" r="68"/><circle cx="125" cy="125" r="85"/><circle cx="125" cy="125" r="102"/><circle cx="125" cy="125" r="119"/></g></svg>
+      <div class="note">♪</div>
+    </div>
+    <div class="tx title">夜曲</div>
+    <div class="tx artist">周杰伦 · 十一月的萧邦</div>
+    <div class="tx lyric">为你弹奏萧邦的夜曲</div>
+    <div class="tx track"><i></i></div>
+    <div class="tx t1">01:58</div><div class="tx t2">03:48</div>
+    <div class="tx foot">NiSA · 巡航信息板</div>
+  </div>
+</div>
+
+<script>
+  // 预览页只做等比缩放，不改动 1280×720 设计坐标
+  (function () {
+    var stage = document.getElementById('stage');
+    function fit() {
+      var scale = Math.min(1, (window.innerWidth - 48) / 1280);
+      stage.style.transform = 'scale(' + scale + ')';
+      document.body.style.height = (720 * scale + 90) + 'px';
+    }
+    window.addEventListener('resize', fit);
+    fit();
+  })();
+</script>
+</body>
+</html>

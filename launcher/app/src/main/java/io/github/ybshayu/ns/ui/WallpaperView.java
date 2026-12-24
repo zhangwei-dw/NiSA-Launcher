@@ -42,9 +42,20 @@ public class WallpaperView extends View {
 
     private boolean dynamicWallpaper;
 
+    /** v2.9.8：壁纸内容版本号——极简页毛玻璃模糊底图据此判断要不要重拍。 */
+    private static int sVersion = 1;
+
+    public static int version() {
+        return sVersion;
+    }
+
     public boolean isDynamic() { return dynamicWallpaper; }
 
-    public void setDynamic(boolean dynamic) { dynamicWallpaper = dynamic; }
+    public void setDynamic(boolean dynamic) {
+        if (dynamicWallpaper == dynamic) return;
+        dynamicWallpaper = dynamic;
+        sVersion++;
+    }
 
     private int preset = DAY_SUNSET;
     private Bitmap custom;
@@ -80,6 +91,7 @@ public class WallpaperView extends View {
         if (preset == which && custom == null) return;
         preset = which;
         custom = null;
+        sVersion++;
         invalidate();
     }
 
@@ -89,7 +101,9 @@ public class WallpaperView extends View {
 
     /** 用户导入的图片；null 恢复预设渐变。 */
     public void setCustom(Bitmap b) {
+        if (custom == b) return;
         custom = b;
+        sVersion++;
         invalidate();
     }
 
@@ -113,6 +127,7 @@ public class WallpaperView extends View {
         if (a > 0.6f) a = 0.6f;
         if (Math.abs(a - topScrim) < 0.005f) return;
         topScrim = a;
+        sVersion++;
         invalidate();
     }
 

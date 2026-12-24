@@ -49,6 +49,17 @@ public class TrafficSignalStrip extends View {
                     ? TrafficSignal.navigationDirection(icon) : TrafficSignal.UNKNOWN);
             return;
         }
+        /* v2.9.19：巡航补丁 lightsData 多方向灯组优先于扁平单灯。
+         * hub.trafficSignals() 已按本地时间推算秒数，1 秒 tick 自然刷新，
+         * setSignals() 自带去重，不会每秒重绘。 */
+        TrafficSignal[] pack = hub.trafficSignals();
+        if (pack.length > 0) {
+            DataHub.Guide guide = hub.guide;
+            int icon = guide.newIcon >= 0 ? guide.newIcon : guide.icon;
+            setSignals(pack, hub.navigating()
+                    ? TrafficSignal.navigationDirection(icon) : TrafficSignal.UNKNOWN);
+            return;
+        }
         synchronized (hub.tl) {
             if (!hub.tlVisible()) {
                 hide();

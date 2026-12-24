@@ -2,6 +2,7 @@ package io.github.ybshayu.ns.data;
 
 import android.content.Context;
 import android.content.IntentFilter;
+import android.graphics.Bitmap;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -88,6 +89,31 @@ public final class DataHub {
             if (base <= 0) return 0;
             long elapsed = (SystemClock.elapsedRealtime() - updatedMs) / 1000;
             return (int) Math.max(0, base - elapsed - 3);
+        }
+    }
+
+    /**
+     * v2.9.19：巡航补丁「多方向灯组」快照容器。
+     *
+     * <p>高德「已导入巡航补丁」版本在 60073 广播里额外带 {@code lightsData}
+     * （JSON 数组）、{@code lightsCount}，空灯组时带 {@code clearLights} /
+     * {@code EXTRA_CLEAR_LIGHTS}。这一层曾经在 v1.0.4 存在，后来被删；
+     * 本次按 v1.0.4 反编译语义原样恢复，字段与门控保持一致：
+     * 10 秒新鲜度、清空后 1 秒冷却，倒计时由本地按 elapsedRealtime 推算。
+     */
+    public static final class TrafficLights {
+        public TrafficSignal[] list = TrafficSignal.EMPTY;
+        public long updatedMs;
+        public long clearedAt;
+
+        public boolean fresh() {
+            return SystemClock.elapsedRealtime() - updatedMs < 10000;
+        }
+
+        public boolean visible() {
+            long now = SystemClock.elapsedRealtime();
+            boolean cooling = clearedAt > 0 && now - clearedAt < 1000;
+            return fresh() && list != null && list.length > 0 && !cooling;
         }
     }
 
@@ -189,6 +215,18 @@ public final class DataHub {
         /** >=0 表示有真实进度（USB），-1 表示沿用蓝牙那套「playedMs + 流逝时间」估算。 */
         public long realPosMs = -1;
 
+        /**
+         * v2.9.7：5 行歌词窗口（USB 本地 LRC 专用；下标 2 = 当前句，前后为空串补位），
+         * null 表示没有多行歌词（蓝牙单句 / 无 LRC）。极简音乐卡据此画 5 行滚动+中间高亮。
+         */
+        public volatile String[] lyricWindow = null;
+
+        /**
+         * v2.9.16：USB 本地专辑封面（从 U 盘 MP3 内嵌 ID3 APIC 提取，换歌后台解码一次，
+         * 主线程只查 LRU 缓存）；null = 没有封面 / 非 USB 源，UI 回退默认音符。
+         */
+        public volatile Bitmap cover = null;
+
         public boolean hasData() {
             return title.length() > 0 || lyricLine.length() > 0;
         }
@@ -241,6 +279,8 @@ public final class DataHub {
         public long fetchedAtMs;          // 本地取到的时刻（墙钟，跨重启判过期）
         public boolean loading;
         public String failMsg = "";
+        /** v2.9.5：最近一次拿到天气时用的定位来源（高德 / GPS / 网络 / IP(ipapi.co) / 手动）。 */
+        public volatile String locSrc = "";
 
         /** 有可显示的天气内容。 */
         public boolean ok() {
@@ -271,6 +311,7 @@ public final class DataHub {
             reportTime = "";
             updatedMs = 0;
             fetchedAtMs = 0;
+            locSrc = "";
         }
     }
 
@@ -283,6 +324,8 @@ public final class DataHub {
     }
 
     public final TrafficLight tl = new TrafficLight();
+    /** v2.9.19：巡航补丁多方向灯组（与 tl 单灯链路并存，UI 优先读它）。 */
+    public final TrafficLights lights = new TrafficLights();
     public final Tmc tmc = new Tmc();
     public final Guide guide = new Guide();
     public volatile Lane[] lanes = new Lane[0];
@@ -310,6 +353,8 @@ public final class DataHub {
      * 数据由 UsbMusicClient 的回调屯在它自己的缓存里，这里每秒同步一次。
      */
     public final Music usbSlot = new Music();
+    /** v2.9.6：上一首记过 LRC 匹配日志的歌名（换歌才记一次，防刷日志）。 */
+    private String lastLrcLogged = "";
     /** v2.8.0：收音机槽。数据由 RadioClient 的 IRadioStateListener 驱动。 */
     public final Music radioSlot = new Music();
     /**
@@ -366,6 +411,8 @@ public final class DataHub {
     private DataHub(Context c) {
         ctx = c.getApplicationContext();
         prefs = new Prefs(ctx);
+        /* v2.9.18：开机即还原 USB 随机播放偏好，配合 ensureUsbShuffle 在 U 盘挂载后补发。 */
+        usbShuffleOn = prefs.getUsbShuffle();
     }
 
     public static synchronized DataHub get(Context c) {
@@ -468,6 +515,15 @@ public final class DataHub {
     /** 三个客户端的重连间隔（启动竞态兜底）。 */
     private static final long RECONNECT_MS = 10000;
     private long lastReconnectMs;
+    /** v2.9.11：USB 看门狗节流 / 快照拉取节流 / 音源切换防连点。 */
+    private long lastUsbWatchMs;
+    private long lastUsbPullMs;
+    private long lastSelectMs;
+    /** v2.9.18：USB 随机播放偏好与自愈检查节流。 */
+    private volatile boolean usbShuffleOn;
+    private long lastShuffleCheckMs;
+    private boolean wasUsbConnected;
+    private long lastShuffleLogMs;
 
     /* v2.1.4：BTM 连接失败后的递增重试（2/5/10/30/60s，连上即停）。
      * 2026-10-25 实车：启动竞态导致 connect 拿到 null 后永不重试，
@@ -569,6 +625,137 @@ public final class DataHub {
         }
     }
 
+    /** v2.9.11：按钮动作前确保 USB 客户端可用（不可用就立刻重连一次）。 */
+    private boolean ensureUsb() {
+        if (usbClient != null && usbClient.isAlive()) return true;
+        usbClient = null;
+        connectUsb();
+        return usbClient != null && usbClient.isAlive();
+    }
+
+    /**
+     * v2.9.11：USB 音乐看门狗——解决「开机后只显示 USB、没有歌名歌词、上一曲/播放/下一曲没反应」。
+     *
+     * <p>根因：桌面（HOME）比 UsbMedia 服务起得早，bind/register 那一枪可能落在了服务就绪之前
+     * （或服务此后重启把监听丢了）：{@code usbClient != null} 所以重连块不再重试，
+     * 但实际一个回调都收不到、控制 transact 也石沉大海。表现为音源是 USB、数据全空、按钮全哑。
+     * <ul>
+     *   <li>binder 死了 → 立即丢弃，让重连块重连；</li>
+     *   <li>当前音源是 USB 但无曲目 → 每 2.5s 主动拉一次快照；超过 8s 仍然空 → 注销重建并重新注册；</li>
+     *   <li>有曲目但回调静默超过 2.5s → 主动拉快照兜底（正常回调每秒 2 次时不会触发）。</li>
+     * </ul>
+     */
+    private void usbWatchdog(long nowMs) {
+        if (usbClient != null && !usbClient.isAlive()) {
+            fl().log("USB", "binder 失效 → 重连");
+            usbClient = null;
+            lastReconnectMs = 0;
+            lastUsbWatchMs = 0;
+        }
+        boolean usbActive = curSource == SourceClient.SRC_USB_MUSIC;
+        if (!usbActive) {
+            if (usbClient != null && usbClient.hasData()
+                    && nowMs - usbClient.lastActivityAt() > 2500
+                    && nowMs - lastUsbPullMs >= 2000) {
+                lastUsbPullMs = nowMs;
+                usbClient.refreshSnapshot();
+            }
+            return;
+        }
+        if (usbClient == null) {
+            if (nowMs - lastUsbWatchMs >= 2000) {
+                lastUsbWatchMs = nowMs;
+                connectUsb();
+            }
+            return;
+        }
+        if (!usbClient.hasData()) {
+            if (nowMs - lastUsbWatchMs >= 2500) {
+                lastUsbWatchMs = nowMs;
+                usbClient.refreshSnapshot();
+                if (!usbClient.hasData() && nowMs - usbClient.registeredAt() > 8000) {
+                    fl().log("USB", "注册后长时间收不到曲目 → 重新注册");
+                    try {
+                        usbClient.unregister();
+                    } catch (Throwable ignored) {
+                    }
+                    usbClient = null;
+                    connectUsb();
+                }
+            }
+        } else if (nowMs - usbClient.lastActivityAt() > 2500
+                && nowMs - lastUsbPullMs >= 2000) {
+            lastUsbPullMs = nowMs;
+            usbClient.refreshSnapshot();
+        }
+    }
+
+    /**
+     * v2.9.18：USB 随机播放偏好与自愈。
+     *
+     * <p>根因：每次重插 U 盘，UsbMedia 会重建播放队列并把 shuffle 复位为顺序播放
+     * （服务端 {@code UsbMusicStub.setShuffleMode} 实测 1=开随机、2=关随机），
+     * 而桌面侧 binder 往往仍存活、不会触发重连，所以没人重新下发随机模式。
+     * <ul>
+     *   <li>用户开关写入 {@link Prefs} 持久化，开机/重启 App 自动还原；</li>
+     *   <li>{@link #ensureUsbShuffle(long)} 在 USB 连接边沿立即补发，稳态每 12s 幂等补发一次
+     *       （服务端已是随机时直接 return，无广播副作用），因此无论 U 盘重挂还是服务重建都能自愈。</li>
+     * </ul>
+     */
+    public boolean isUsbShuffle() {
+        return usbShuffleOn;
+    }
+
+    /** 开关 USB 随机播放；开启时立即下发，未连接 U 盘则等连接后由 ensureUsbShuffle 补发。 */
+    public void setUsbShuffle(boolean on) {
+        usbShuffleOn = on;
+        prefs.setUsbShuffle(on);
+        long nowMs = SystemClock.elapsedRealtime();
+        lastShuffleCheckMs = nowMs;
+        lastShuffleLogMs = nowMs;
+        if (on) {
+            if (!ensureUsb()) {
+                fl().log("USBSHUFFLE", "开启随机（已保存偏好，待 USB 连接后生效）");
+                return;
+            }
+            boolean ok = usbClient.setShuffleMode(1);
+            fl().log("USBSHUFFLE", "开启随机 setShuffleMode(1) -> " + (ok ? "ok" : "fail")
+                    + " · shuffleMode=" + usbClient.getShuffleMode());
+        } else {
+            if (usbClient != null && usbClient.isAlive()) {
+                boolean ok = usbClient.setShuffleMode(2);
+                fl().log("USBSHUFFLE", "关闭随机 setShuffleMode(2) -> " + (ok ? "ok" : "fail")
+                        + " · shuffleMode=" + usbClient.getShuffleMode());
+            } else {
+                fl().log("USBSHUFFLE", "关闭随机（USB 未连接，已保存偏好）");
+            }
+        }
+    }
+
+    /** 由 arbitrate 每秒调用：检测到 USB 在位且偏好开启时，补发随机模式（幂等、强节流）。 */
+    private void ensureUsbShuffle(long nowMs) {
+        boolean usbHere = usbClient != null && usbClient.isAlive()
+                && (usbClient.isConnected() || usbClient.hasData());
+        if (!usbHere) {
+            wasUsbConnected = false;
+            return;
+        }
+        boolean edge = !wasUsbConnected;
+        wasUsbConnected = true;
+        if (!usbShuffleOn) return;
+        /* 连接/重插边沿立刻补发；稳态每 12s 补发一次，均为幂等 one-way transact。 */
+        long interval = edge ? 0L : 12000L;
+        if (nowMs - lastShuffleCheckMs < interval) return;
+        boolean ok = usbClient.setShuffleMode(1);
+        lastShuffleCheckMs = nowMs;
+        if (edge || !ok || nowMs - lastShuffleLogMs >= 60000L) {
+            lastShuffleLogMs = nowMs;
+            fl().log("USBSHUFFLE", (edge ? "USB 连接/重插边沿" : "周期自检")
+                    + " 补发随机 setShuffleMode(1) -> " + (ok ? "ok" : "fail")
+                    + " · shuffleMode=" + usbClient.getShuffleMode());
+        }
+    }
+
     private void connectRadio() {
         if (radioClient != null) return;
         try {
@@ -619,6 +806,9 @@ public final class DataHub {
             if (usbClient == null) connectUsb();
             if (radioClient == null) connectRadio();
         }
+        usbWatchdog(nowMs);
+        /* v2.9.18：U 盘连接/重插后自愈恢复随机播放（偏好开启时才动作，强节流）。 */
+        ensureUsbShuffle(nowMs);
 
         /* USB：从 Client 缓存搬进槽。不管当前音源是不是 USB 都保持新鲜，
          * 这样切过去的第一秒就有正确数据。 */
@@ -632,13 +822,49 @@ public final class DataHub {
                 usbSlot.durationMs = usbClient.durationMs();
                 usbSlot.realPosMs = usbClient.positionMs();
                 usbSlot.playing = usbClient.isPlaying();
-            } else if (usbSlot.title.length() > 0) {
+                /* v2.9.6：USB 本地 LRC 歌词——按曲名/歌手去 U 盘 CloudMusic 找同名 .lrc，
+                 * 用真实进度取当前句写进 usbSlot.lyricLine（内部有索引/解析缓存，
+                 * 稳态只做一次二分查找；不 notify，随每秒刷新自然上屏）。 */
+                long lrcPos = usbSlot.realPosMs >= 0 ? usbSlot.realPosMs : 0L;
+                String[] lw = UsbLrc.windowFor(usbSlot.title, usbSlot.artist, lrcPos);
+                usbSlot.lyricWindow = lw;
+                usbSlot.lyricLine = lw != null ? lw[UsbLrc.WINDOW_CENTER] : "";
+                /* v2.9.16：USB 本地封面——主线程只查内存 LRU，未命中提交后台解码，
+                 * 下一秒刷新自然上屏，不阻塞 arbiter。 */
+                usbSlot.cover = UsbCover.coverFor(usbSlot.title, usbSlot.artist);
+                if (!usbSlot.title.equals(lastLrcLogged)) {
+                    lastLrcLogged = usbSlot.title;
+                    String lp = UsbLrc.debugPathFor(usbSlot.title, usbSlot.artist);
+                    if (lp.length() > 0) {
+                        fl().log("LRC", "USB 歌词匹配 " + lp);
+                    } else {
+                        /* v2.9.17：无同名 .lrc 时可能命中 MP3 内嵌 ID3 USLT 歌词 */
+                        String mp3 = UsbCover.debugPathFor(usbSlot.title, usbSlot.artist);
+                        LrcParser.Lyric embed = mp3.length() > 0
+                                ? UsbCover.lyricsFor(usbSlot.title, usbSlot.artist) : null;
+                        fl().log("LRC", embed != null && !embed.isEmpty()
+                                ? "USB 歌词来自 MP3 内嵌 USLT：" + mp3 + "（" + embed.size() + " 句）"
+                                : "USB 无本地 LRC / 内嵌歌词（" + usbSlot.title + " / "
+                                + usbSlot.artist + "）· " + UsbLrc.debugSummary());
+                    }
+                    String cp = UsbCover.debugPathFor(usbSlot.title, usbSlot.artist);
+                    fl().log("COVER", cp.length() > 0
+                            ? "USB 封面候选 " + cp
+                            : "USB 无本地封面（" + usbSlot.title + " / " + usbSlot.artist
+                            + "）· " + UsbCover.debugSummary());
+                }
+            } else if (usbSlot.title.length() > 0 || usbSlot.lyricLine.length() > 0) {
                 usbSlot.title = "";
                 usbSlot.artist = "";
                 usbSlot.album = "";
                 usbSlot.durationMs = 0;
                 usbSlot.realPosMs = -1;
                 usbSlot.playing = false;
+                usbSlot.lyricLine = "";
+                usbSlot.lyricWindow = null;
+                usbSlot.cover = null;
+                UsbCover.reset();
+                lastLrcLogged = "";
             }
         }
 
@@ -694,6 +920,89 @@ public final class DataHub {
     /** v2.8.0：当前音源（SourceConst.App ordinal）。UI 用它决定要不要显示音乐卡。 */
     public int currentSource() {
         return curSource;
+    }
+
+    /**
+     * v2.9.11：通过车机 ISource.mainAudioChanged 切换主音源（与方控 SOURCE 键同一条系统通道，
+     * transact 10）。target 取 {@link SourceClient#SRC_RADIO}(FM/AM)、
+     * {@link SourceClient#SRC_USB_MUSIC}、{@link SourceClient#SRC_BT_MUSIC}。
+     *
+     * <p>切之前先暂停当前正在放的源（避免两路声音叠放），切完 0.8s 给目标源补一次 play
+     * （USB 宿主/蓝牙 AVRCP 偶尔不会自己续播），0.35s 后立即仲裁一次让界面音源高亮跟上。
+     *
+     * @return true = 已发出切换请求或已经是该源；false = ISource 未连接 / 参数非法
+     */
+    public boolean selectSource(final int target, String via) {
+        if (target != SourceClient.SRC_RADIO && target != SourceClient.SRC_USB_MUSIC
+                && target != SourceClient.SRC_BT_MUSIC) {
+            return false;
+        }
+        if (target == curSource) {
+            fl().log("SRC", "切源忽略：已是 " + SourceClient.name(target) + " via=" + via);
+            return true;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastSelectMs < 400) return true;      // 防连点
+        lastSelectMs = now;
+        connectSource();
+        if (sourceClient == null) {
+            fl().log("SRC", "切源失败：ISource 未连接 via=" + via);
+            return false;
+        }
+        int from = curSource;
+        /* 先暂停旧源（尽力而为） */
+        try {
+            if (from == SourceClient.SRC_USB_MUSIC && usbClient != null) {
+                if (usbClient.isPlaying() || usbSlot.playing) {
+                    usbClient.pause();
+                    usbSlot.playing = false;
+                    fl().log("USB", "切源暂停 USB（" + via + "）");
+                }
+            } else if (from == SourceClient.SRC_RADIO && radioClient != null) {
+                if (radioPlaying) {
+                    radioClient.pause();
+                    radioPlaying = false;
+                    radioSlot.playing = false;
+                    fl().log("RADIO", "切源暂停 FM（" + via + "）");
+                }
+            } else if (from == SourceClient.SRC_BT_MUSIC && music.playing) {
+                musicPause();
+            }
+        } catch (Throwable t) {
+            fl().log("SRC", "切源暂停旧源异常: " + t);
+        }
+        boolean ok = sourceClient.mainAudioChanged(target, true);
+        fl().log("SRC", "切源 via=" + via + " " + SourceClient.name(from) + " → "
+                + SourceClient.name(target) + " ok=" + ok);
+        if (!ok) return false;
+        if (target == SourceClient.SRC_USB_MUSIC) ensureUsb();
+        /* 稍后补一次 play（仅当确实切到目标源且目标源还没在播） */
+        main.postDelayed(new Runnable() {
+            public void run() {
+                if (!started || curSource != target) return;
+                try {
+                    if (target == SourceClient.SRC_USB_MUSIC && usbClient != null && !usbClient.isPlaying()) {
+                        usbClient.play();
+                        fl().log("USB", "切源后补发 play");
+                    } else if (target == SourceClient.SRC_RADIO && radioClient != null && !radioPlaying) {
+                        radioClient.play();
+                        radioPlaying = true;
+                        radioSlot.playing = true;
+                        fl().log("RADIO", "切源后补发 play");
+                    } else if (target == SourceClient.SRC_BT_MUSIC && !music.playing) {
+                        musicPlay();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }, 800);
+        /* 尽快刷新界面（平时 1s tick 也会仲裁） */
+        main.postDelayed(new Runnable() {
+            public void run() {
+                if (started) arbitrate();
+            }
+        }, 350);
+        return true;
     }
 
     /** 自检结果回调（异步，2.5 秒后出结论）。 */
@@ -1110,8 +1419,12 @@ public final class DataHub {
             return;
         }
         if (curSource == SourceClient.SRC_USB_MUSIC) {
-            fl().log("USB", "指令 prev, binder=" + (usbClient != null ? "已连接" : "未连接"));
-            if (usbClient != null) usbClient.prev();
+            if (!ensureUsb()) {
+                fl().log("USB", "指令 prev 失败：binder 不可用");
+                return;
+            }
+            fl().log("USB", "指令 prev, binder=已连接");
+            usbClient.prev();
             return;
         }
         fl().log("BTM", "指令 prev, binder=" + (btMusic != null ? "已连接" : "未连接"));
@@ -1130,8 +1443,12 @@ public final class DataHub {
             return;
         }
         if (curSource == SourceClient.SRC_USB_MUSIC) {
-            fl().log("USB", "指令 next, binder=" + (usbClient != null ? "已连接" : "未连接"));
-            if (usbClient != null) usbClient.next();
+            if (!ensureUsb()) {
+                fl().log("USB", "指令 next 失败：binder 不可用");
+                return;
+            }
+            fl().log("USB", "指令 next, binder=已连接");
+            usbClient.next();
             return;
         }
         fl().log("BTM", "指令 next, binder=" + (btMusic != null ? "已连接" : "未连接"));
@@ -1158,7 +1475,10 @@ public final class DataHub {
             return;
         }
         if (curSource == SourceClient.SRC_USB_MUSIC) {
-            if (usbClient == null) return;
+            if (!ensureUsb()) {
+                fl().log("USB", "指令 playPause 失败：binder 不可用");
+                return;
+            }
             boolean wasPlaying = usbClient.isPlaying();
             if (wasPlaying) usbClient.pause(); else usbClient.play();
             fl().log("USB", "指令 playPause -> " + (wasPlaying ? "暂停" : "播放"));
@@ -1319,6 +1639,12 @@ public final class DataHub {
 
     /** Force-clear the traffic light (called when the guide road changes). */
     public void clearTrafficLight() {
+        /* v2.9.19：与 v1.0.4 一致，单灯与多方向灯组一起清，避免过路口后
+         * 三枚胶囊还挂着上个路口的秒数。 */
+        synchronized (lights) {
+            lights.list = TrafficSignal.EMPTY;
+            lights.clearedAt = SystemClock.elapsedRealtime();
+        }
         synchronized (tl) {
             tl.status = -99;
             tl.redLeft = 0;
@@ -1327,6 +1653,88 @@ public final class DataHub {
             tl.updatedMs = 0;
             tl.clearedAt = SystemClock.elapsedRealtime();
             tlPrevStatus = -99;
+        }
+    }
+
+    // ---- v2.9.19: 巡航补丁 lightsData 多方向灯组 ------------------------
+
+    private long lastPackLogAt;
+
+    /**
+     * 巡航补丁灯组写入口。
+     *
+     * <p>只在「灯组内容真的变了」时通知 UI；秒数由 {@link #trafficSignals()}
+     * 本地推算，1 秒 tick 自然带动显示，不需要为每帧广播重排界面。
+     *
+     * <p>同时把「本次导航方向/第一枚」灯回填到扁平 {@link #tl}，让仍读单灯的
+     * 老组件（NavCard 等）保持同步 —— 与 v1.0.4 的行为一致。
+     */
+    public void updateTrafficLights(TrafficSignal[] snapshot, int count) {
+        TrafficSignal[] pack = TrafficSignal.visible(snapshot);
+        boolean changed;
+        synchronized (lights) {
+            changed = pack.length != lights.list.length;
+            if (!changed) {
+                for (int i = 0; i < pack.length; i++) {
+                    if (pack[i].direction != lights.list[i].direction
+                            || pack[i].status != lights.list[i].status) {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            lights.list = pack;
+            lights.updatedMs = SystemClock.elapsedRealtime();
+            if (pack.length == 0) lights.clearedAt = lights.updatedMs;
+        }
+        if (pack.length > 0) {
+            TrafficSignal primary = primarySignal(pack);
+            /* 回填扁平单灯：status 已经是 1红/4绿，不需要 cameraStatus 再转换。 */
+            updateTrafficLight(primary.status, primary.seconds, primary.seconds,
+                    primary.direction, count);
+            if (SystemClock.elapsedRealtime() - lastPackLogAt > 10000L) {
+                lastPackLogAt = SystemClock.elapsedRealtime();
+                StringBuilder sb = new StringBuilder("巡航补丁灯组 n=").append(pack.length);
+                for (TrafficSignal s : pack) {
+                    sb.append(' ').append(s.label()).append('=')
+                            .append(s.status == 1 ? "红" : "绿").append(s.seconds);
+                }
+                fl().log("TL", sb.toString());
+            }
+        } else {
+            clearTrafficLight();
+        }
+        if (changed) notifyNav();
+    }
+
+    /** 本次导航方向优先，否则取第一枚（v1.0.4 primarySignal 语义）。 */
+    private TrafficSignal primarySignal(TrafficSignal[] pack) {
+        int wanted = TrafficSignal.UNKNOWN;
+        if (navigating()) {
+            Guide g = guide;
+            wanted = TrafficSignal.navigationDirection(g.newIcon >= 0 ? g.newIcon : g.icon);
+        }
+        if (wanted != TrafficSignal.UNKNOWN) {
+            for (TrafficSignal s : pack) if (s.direction == wanted) return s;
+        }
+        return pack[0];
+    }
+
+    /**
+     * 给 UI 的多方向灯组快照：秒数按收到该帧后的本地流逝时间递减。
+     * 归零后返回 -1（「秒数未提供」），由 TrafficSignal.valid() 保留灯态而不显示假 0。
+     */
+    public TrafficSignal[] trafficSignals() {
+        synchronized (lights) {
+            if (!lights.visible()) return TrafficSignal.EMPTY;
+            long elapsed = (SystemClock.elapsedRealtime() - lights.updatedMs) / 1000L;
+            TrafficSignal[] out = new TrafficSignal[lights.list.length];
+            for (int i = 0; i < out.length; i++) {
+                TrafficSignal s = lights.list[i];
+                int sec = s.seconds > 0 ? (int) (s.seconds - elapsed) : -1;
+                out[i] = new TrafficSignal(s.direction, s.status, sec > 0 ? sec : -1);
+            }
+            return out;
         }
     }
 

@@ -25,6 +25,10 @@ public final class Prefs {
     private static final String K_SCENES = "scenes";
     private static final String K_NAV_MODE = "navWallpaperMode";
 
+    /** 高德控制目标包（X 结束导航 / 回家 / 公司 / 压后台）。默认官方车机版。 */
+    private static final String K_AMAP_PKG = "amapControlPkg";
+    public static final String AMAP_PKG_OFFICIAL = "com.autonavi.amapauto";
+
     public static final int WP_AUTO = 0;
     public static final int WP_DAY = 1;
     public static final int WP_NIGHT = 2;
@@ -33,6 +37,18 @@ public final class Prefs {
 
     public Prefs(Context c) {
         sp = c.getSharedPreferences(FILE, Context.MODE_PRIVATE);
+    }
+
+    /* ---------- 高德控制目标包（v-custom） ---------- */
+
+    /** 返回当前选定的高德包名；空串视为官方包。 */
+    public String getAmapPkg() {
+        String p = sp.getString(K_AMAP_PKG, AMAP_PKG_OFFICIAL);
+        return (p == null || p.length() == 0) ? AMAP_PKG_OFFICIAL : p;
+    }
+
+    public void setAmapPkg(String pkg) {
+        sp.edit().putString(K_AMAP_PKG, pkg == null ? AMAP_PKG_OFFICIAL : pkg).apply();
     }
 
     /* ---------- 壁纸 ---------- */
@@ -272,9 +288,10 @@ public final class Prefs {
 
     private static final String K_HOME_PAGE = "homePage";
 
-    /** 0 = 卡片式（默认），1 = 信息页，2 = 极简模式（v1.9.0）。左右滑动切换，记住上次选哪套。 */
+    /** 0 = 卡片式，1 = 信息页，2 = 极简模式（v1.9.0，本项目默认）。左右滑动切换，记住上次选哪套。 */
     public int getHomePage() {
-        return sp.getInt(K_HOME_PAGE, 0);
+        // 个性化：默认进入极简模式（图三）。新装/无历史记录时生效；用户手动切换后仍记住上次选择。
+        return sp.getInt(K_HOME_PAGE, 2);
     }
 
     public void setHomePage(int index) {
@@ -348,6 +365,19 @@ public final class Prefs {
         sp.edit().putBoolean(K_HOME_LOCK, on).apply();
     }
 
+    /* ---------- v2.9.9：极简页毛玻璃效果开关 ---------- */
+
+    private static final String K_MINIM_GLASS = "minimGlass";
+
+    /** 极简页三张卡是否使用毛玻璃卡面（默认开，关闭则恢复纯色渐变卡面）。 */
+    public boolean getMinimGlass() {
+        return sp.getBoolean(K_MINIM_GLASS, true);
+    }
+
+    public void setMinimGlass(boolean on) {
+        sp.edit().putBoolean(K_MINIM_GLASS, on).apply();
+    }
+
     /* ---------- 天气（高德官网接口，见 WeatherProvider） ---------- */
     private static final String K_WEA_MANUAL_ADCODE = "weaManualAdcode";
     private static final String K_WEA_MANUAL_NAME = "weaManualName";
@@ -393,5 +423,27 @@ public final class Prefs {
 
     public void setWeatherCache(String json) {
         sp.edit().putString(K_WEA_CACHE, json == null ? "" : json).apply();
+    }
+
+    /* ---------- v2.9.15：上一次真实定位（高德/GPS/网络，非 IP），跨重启兜底 ---------- */
+    private static final String K_WEA_LAST_FIX = "weaLastFix";
+
+    public String getWeatherLastFix() {
+        return sp.getString(K_WEA_LAST_FIX, "");
+    }
+
+    public void setWeatherLastFix(String s) {
+        sp.edit().putString(K_WEA_LAST_FIX, s == null ? "" : s).apply();
+    }
+
+    /* ---------- v2.9.18：USB 随机播放偏好（重插 U 盘后自动恢复） ---------- */
+    private static final String K_USB_SHUFFLE = "usbShuffle";
+
+    public boolean getUsbShuffle() {
+        return sp.getBoolean(K_USB_SHUFFLE, false);
+    }
+
+    public void setUsbShuffle(boolean on) {
+        sp.edit().putBoolean(K_USB_SHUFFLE, on).apply();
     }
 }

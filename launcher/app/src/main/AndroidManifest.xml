@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.ybshayu.ns"
-    android:versionCode="4"
-    android:versionName="1.0.3">
+    android:versionCode="13"
+    android:versionName="1.0.12">
 
     <uses-sdk android:minSdkVersion="16" android:targetSdkVersion="19" />
 
@@ -16,11 +16,12 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- v1.9.14：极简页指南针（车头航向）。targetSdk 19 → 安装时授权。 -->
+    <!-- v1.9.14：极简页指南针（车头航向）。targetSdk 19 → 安装时授权。
+         v2.9.5：精确定位 + 粗略定位都声明（网络定位 provider 需要 COARSE）。 -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!-- 天气（高德官网接口，无 key）：没有网络时天气整段隐藏，不影响其它功能 -->
     <uses-permission android:name="android.permission.INTERNET" />
 

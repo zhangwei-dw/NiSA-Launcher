@@ -5,6 +5,9 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.view.ViewConfiguration;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -60,6 +63,8 @@ public class MinimHome extends FrameLayout {
         void onMusicToggle();
         void onMusicPrev();
         void onMusicNext();
+        /** v2.9.11：点音源芯片切换音源（蓝牙/USB/FM）。 */
+        void onMusicSource(int src);
         void onWeatherRefresh();
         /** 极简导航卡的 X：结束高德导航。 */
         void onExitNav();
@@ -93,6 +98,29 @@ public class MinimHome extends FrameLayout {
     private int swapTo = -1;
     /** 长按拾起（拾起后横拖才换位）。 */
     private boolean pickedUp;
+
+    /* v2.9.12 点击逻辑：
+     *  · 双击卡片 = 展开/收起（原单击展开改掉，避免误触变两列）；
+     *  · 单击左侧导航卡 = 进入高德地图；单击音乐/应用卡无动作；
+     *  · 单击动作延迟 DOUBLE_TAP_MS 执行，期间若来了第二击就改判双击并取消单击动作。 */
+    private static final long DOUBLE_TAP_MS = 350L;
+    private final Handler tapHandler = new Handler(Looper.getMainLooper());
+    private View lastTapCard;
+    private long lastTapAt;
+    private View pendingSingleCard;
+    private final Runnable singleTapAction = new Runnable() {
+        public void run() {
+            View card = pendingSingleCard;
+            pendingSingleCard = null;
+            lastTapCard = null;
+            lastTapAt = 0;
+            if (card == null || pickedUp) return;
+            /* 只有左侧导航卡单击有动作（进入高德地图）；音乐卡/应用卡单击不做事。 */
+            if (card == navCard && listener != null) {
+                listener.onOpenNav();
+            }
+        }
+    };
 
     public MinimHome(Context c, AppRepo repo, Prefs prefs) {
         super(c);
@@ -156,6 +184,10 @@ public class MinimHome extends FrameLayout {
             public void onNext() {
                 if (listener != null) listener.onMusicNext();
             }
+
+            public void onSource(int src) {
+                if (listener != null) listener.onMusicSource(src);
+            }
         });
         appCard.setListener(new MinimAppCard.Listener() {
             public void onApp(AppRepo.Entry e) {
@@ -182,9 +214,16 @@ public class MinimHome extends FrameLayout {
         }
     }
 
+    /** v2.9.8：壁纸/昼夜变了，让三张毛玻璃卡重画（模糊底图由 MinimBackdrop 按版本自动重建）。 */
+    public void invalidateGlass() {
+        for (int i = 0; i < cardViews.length; i++) {
+            if (cardViews[i] != null) cardViews[i].invalidate();
+        }
+        invalidate();
+    }
+
     /** 昼夜切换后重建（MinimSkin 色值在构造期读取）。 */
-    public void rebuild() {
-        /* v1.9.29：旧应用卡还注册在 AppRepo 上，重建前必须摘掉，否则每次
+    public void rebuild() {        /* v1.9.29：旧应用卡还注册在 AppRepo 上，重建前必须摘掉，否则每次
          * 昼夜切换都会多留一个监听器，应用列表变化时越积越多的卡一起 rebuild。 */
         if (appCard != null) repo.removeListener(appCard);
         row.removeAllViews();
@@ -454,19 +493,19 @@ public class MinimHome extends FrameLayout {
         }
     }
 
-    /** 轻点=展开/收起；长按=拾起（拖=换位）。按卡实例绑定，槽位实时查。 */
+    /** v2.9.12：单击=导航卡进高德（延迟判定防与双击冲突）；双击=展开/收起；长按=拾起换位。 */
     private void bindCardTap(final View card) {
         card.setClickable(true);
         card.setLongClickable(true);
         card.setOnClickListener(new OnClickListener() {
             public void onClick(View v) {
                 if (pickedUp) return;   // 拾起后的抬手不当作点击
-                int i = indexOf(card);
-                if (i >= 0) setExpanded(expanded == i ? -1 : i);
+                onCardClicked(card);
             }
         });
         card.setOnLongClickListener(new OnLongClickListener() {
             public boolean onLongClick(View v) {
+                cancelPendingTap();
                 int i = indexOf(card);
                 if (i < 0) return true;
                 pickedUp = true;
@@ -475,6 +514,46 @@ public class MinimHome extends FrameLayout {
                 return true;
             }
         });
+    }
+
+    /** 卡片点击判定：同一张卡在 DOUBLE_TAP_MS 内第二击 → 展开/收起；否则延迟执行单击动作。 */
+    private void onCardClicked(View card) {
+        long now = SystemClock.uptimeMillis();
+        if (card == lastTapCard && now - lastTapAt <= DOUBLE_TAP_MS) {
+            cancelPendingTap();
+            lastTapCard = null;
+            lastTapAt = 0;
+            int i = indexOf(card);
+            if (i >= 0) setExpanded(expanded == i ? -1 : i);
+            return;
+        }
+        lastTapCard = card;
+        lastTapAt = now;
+        pendingSingleCard = card;
+        tapHandler.removeCallbacks(singleTapAction);
+        tapHandler.postDelayed(singleTapAction, DOUBLE_TAP_MS);
+    }
+
+    /** 取消尚未执行的单击动作（双击/长按/页面隐藏时必须调，防止误开高德）。 */
+    private void cancelPendingTap() {
+        tapHandler.removeCallbacks(singleTapAction);
+        pendingSingleCard = null;
+    }
+
+    @Override
+    protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (visibility != VISIBLE) {
+            cancelPendingTap();
+            lastTapCard = null;
+            lastTapAt = 0;
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        cancelPendingTap();
+        super.onDetachedFromWindow();
     }
 
     /** 是否处于"长按拾起"状态（HomeActivity 的翻页手势靠它让路）。 */

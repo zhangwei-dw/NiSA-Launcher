@@ -35,6 +35,7 @@ public final class SourceClient {
 
     private static final int T_GET_CURRENT = 1;
     private static final int T_SWITCH = 5;
+    private static final int T_MAIN_AUDIO_CHANGED = 10;
     private static final int T_GET_PREV = 17;
 
     /** 与 autosdk 的 SourceConst.App 序号一一对应（只列桌面用得到的）。 */
@@ -66,6 +67,29 @@ public final class SourceClient {
     /** 上一个音源。 */
     public int prev() {
         return intCall(T_GET_PREV, -1);
+    }
+
+    /**
+     * v2.9.11：真正切换主音源——对应 autosdk 的 ISource.mainAudioChanged(int appOrdinal, boolean state)，
+     * 即车机方控 SOURCE 键走的那条系统音源切换通道（transact 10，one-way）。
+     * appOrdinal 取 {@link SourceConst.App} 序号：1=RADIO(FM/AM) 2=USB_MUSIC 4=BT_MUSIC。
+     * 返回 false 只表示 binder 调用抛异常，不代表系统是否接受。
+     */
+    public boolean mainAudioChanged(int appOrdinal, boolean active) {
+        if (svc == null) return false;
+        Parcel d = Parcel.obtain();
+        try {
+            d.writeInterfaceToken(DESC);
+            d.writeInt(appOrdinal);
+            d.writeInt(active ? 1 : 0);
+            svc.transact(T_MAIN_AUDIO_CHANGED, d, null, 1);
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "mainAudioChanged(" + appOrdinal + ") failed: " + t);
+            return false;
+        } finally {
+            d.recycle();
+        }
     }
 
     /** 试切音源。<b>别指望它出声</b>，见类注释。 */

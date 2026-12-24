@@ -180,10 +180,15 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
      * 开机窗口内的 8/20/35 秒复位是为了压掉车机自带高德的抢前台，
      * 但用户自己跳走时不能抢——否则刚点开的导航会被顶掉。 */
     private long lastUserJumpMs;
+    /** v2.9.13：桌面是否在前台（开机复位任务据此跳过无谓的拉前台）。 */
+    private boolean homeResumed;
+    /** v2.9.13：开机复位序列只排一次，避免 BootReceiver + HOME 双入口重复排队。 */
+    private boolean bootReassertScheduled;
 
     /* v2.1.0：开机后把桌面拉回前台（车机自己的高德自启动会抢焦点）。 */
     private final Runnable bootReassertTask = new Runnable() {
         public void run() {
+            if (homeResumed) return;
             bringToFront();
         }
     };
@@ -447,7 +452,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
             }
 
             public void openAmap() {
-                openApp(Apps.ALL[0]);
+                openApp(Apps.amap(HomeActivity.this));
             }
 
             public void pauseMusic() {
@@ -473,10 +478,13 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         boolean bootWindow = (getIntent() != null
                 && getIntent().getBooleanExtra("fromBoot", false))
                 || SystemClock.elapsedRealtime() < 60000;
-        if (bootWindow) {
-            main.postDelayed(bootReassertTask, 8000);
-            main.postDelayed(bootReassertTask, 20000);
-            main.postDelayed(bootReassertTask, 35000);
+        if (bootWindow && !bootReassertScheduled) {
+            bootReassertScheduled = true;
+            /* v2.9.13：多排几次，覆盖慢开机/系统桌面晚起；只有桌面不在前台且用户没主动跳走才拉。 */
+            long[] delays = {5000, 10000, 16000, 24000, 34000, 46000, 60000, 80000};
+            for (int i = 0; i < delays.length; i++) {
+                main.postDelayed(bootReassertTask, delays[i]);
+            }
         }
     }
 
@@ -499,6 +507,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     @Override
     protected void onResume() {
         super.onResume();
+        homeResumed = true;
         if (trafficReplay != null) trafficReplay.resume();
         wallpaperResumed = true;
         home.refreshHomeLock();
@@ -506,6 +515,9 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         hub.setUiMuted(false);
         hub.notifyAllUi();
         io.github.ybshayu.ns.data.Heading.start(this);   // 指南针 GPS 航向
+        if (pages[PAGE_WALLPAPER] instanceof WallpaperPage) {
+            ((WallpaperPage) pages[PAGE_WALLPAPER]).onHostResume();
+        }
         refresh();
         main.removeCallbacks(tick);
         main.post(tick);
@@ -514,6 +526,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     @Override
     protected void onPause() {
         super.onPause();
+        homeResumed = false;
         if (trafficReplay != null) trafficReplay.pause();
         wallpaperResumed = false;
         updateWallpaperPlayback();
@@ -522,6 +535,19 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         main.removeCallbacks(tick);
         main.removeCallbacks(refreshTask);
         refreshPending = false;
+    }
+
+    /**
+     * v2.9.14：Android 6+ 运行时授权回调（壁纸页存储权限）。
+     * 不写 @Override：编译期 bootclasspath 是 API 19，Activity 里还没有这个方法；
+     * Android 9 运行时按签名反射回调到这里，再转给 WallpaperPage。
+     */
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (pages == null) return;
+        if (pages[PAGE_WALLPAPER] instanceof WallpaperPage) {
+            ((WallpaperPage) pages[PAGE_WALLPAPER]).onRequestPermissionsResult(
+                    requestCode, permissions, grantResults);
+        }
     }
 
     @Override
@@ -548,6 +574,8 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         wallpaper = new WallpaperView(this);
         stage.addView(wallpaper, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        /* v2.9.8：极简页毛玻璃底图以壁纸层为模糊来源 */
+        io.github.ybshayu.ns.ui.minim.MinimBackdrop.setSource(wallpaper);
 
         dynamicWallpaper = new DynamicWallpaperView(this);
         dynamicWallpaper.setListener(new DynamicWallpaperView.Listener() {
@@ -599,7 +627,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
             }
 
             public void onOpenNav() {
-                openApp(Apps.ALL[0]);   // 导航入口 = 直接开高德
+                openApp(Apps.amap(HomeActivity.this));   // 导航入口 = 直接开高德（跟随设置包）
             }
 
             public void onOpenApps() {
@@ -619,7 +647,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
             }
 
             public void onSearch() {
-                openApp(Apps.ALL[0]);   // 高德
+                openApp(Apps.amap(HomeActivity.this));   // 高德（跟随设置包）
             }
 
             public void onGoHome() {
@@ -641,6 +669,18 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
 
             public void onMusicNext() {
                 hub.musicNext();
+            }
+
+            /** v2.9.11：极简页音源芯片点击 → 切换车机主音源。 */
+            public void onMusicSource(int src) {
+                boolean ok = hub.selectSource(src, "极简音源按钮");
+                if (!ok) {
+                    toast("切换音源失败：车机音源服务未就绪");
+                } else {
+                    toast("音源 → " + (src == io.github.ybshayu.ns.binder.SourceClient.SRC_RADIO ? "FM"
+                            : src == io.github.ybshayu.ns.binder.SourceClient.SRC_USB_MUSIC ? "USB" : "蓝牙"));
+                }
+                refresh();
             }
 
             public void onSeek(float ratio) {
@@ -850,6 +890,11 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                 refreshHomeLockDesc();
             }
 
+            /** v2.9.9：极简页毛玻璃开关，立即重画三张卡。 */
+            public void onMinimGlassChanged() {
+                if (home != null) home.refreshMinimGlass();
+            }
+
             public void onOpenPage(int which) {
                 switch (which) {
                     /* v2.5.7：case 0（方向盘按键页）随方控一起删除。 */
@@ -897,7 +942,8 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
      * <p>用户 2026-11-07 明确的口径：
      * <ul>
      *   <li><b>5 个内页</b>（current ≥ 0）：要 Dock</li>
-     *   <li><b>信息页</b>（pageIndex = 1）：<b>要</b> Dock</li>
+     *   <li><b>信息页</b>（pageIndex = 1）：v2.9.19 起<b>不要</b> Dock ——
+     *       第二屏改成整屏巡航信息板，右下自带音乐卡，再挂一条 Dock 会压住卡片</li>
      *   <li><b>卡片主页</b>（pageIndex = 0）：不要 —— 音乐信息已经做成音乐卡</li>
      *   <li><b>极简页</b>（pageIndex = 2）：不要 —— 三张竖卡铺满整屏</li>
      * </ul>
@@ -907,8 +953,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     private void updateDockVisibility() {
         if (dock == null) return;
         boolean onInnerPage = current >= 0;
-        boolean infoPage = home != null && home.pageIndex() == 1;
-        dock.setVisibility(onInnerPage || infoPage ? View.VISIBLE : View.GONE);
+        dock.setVisibility(onInnerPage ? View.VISIBLE : View.GONE);
     }
 
     private void showPage(int index) {
@@ -1174,7 +1219,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         toast(home ? "正在导航回家" : "正在导航去公司");
         hub.logPublic("NAV", (home ? "回家" : "公司")
                 + " → 拉起高德车机版 + 900ms 后发 10045/10040");
-        openApp(io.github.ybshayu.ns.data.Apps.ALL[0]);
+        openApp(io.github.ybshayu.ns.data.Apps.amap(this));
         main.postDelayed(new Runnable() {
             public void run() {
                 if (token != routeToken) return;
@@ -1203,7 +1248,11 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
      * 不能把用户自己打开的导航顶掉（v2.1.3 明确要求「人留在高德里看导航」）。
      */
     private void bringToFront() {
-        if (SystemClock.elapsedRealtime() - lastUserJumpMs < 90000) return;
+        /* v2.9.13 修复：lastUserJumpMs 初始为 0，原写法在开机后 90 秒内
+         * （elapsedRealtime()-0 < 90000）恒为 true，8/20/35s 的复位全部被吞掉，
+         * 导致开机被车机系统桌面盖住后不会自动回桌面，必须手按 Home。 */
+        if (lastUserJumpMs > 0
+                && SystemClock.elapsedRealtime() - lastUserJumpMs < 90000) return;
         try {
             android.app.ActivityManager am = (android.app.ActivityManager)
                     getSystemService(ACTIVITY_SERVICE);
@@ -1257,9 +1306,10 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     private String weatherStateText() {
         DataHub.Weather w = hub.weather;
         String city = w.usable() ? w.city : "";
+        String srcTag = w.locSrc != null && w.locSrc.length() > 0 ? "（" + w.locSrc + "）" : "";
         String head = prefs.getWeatherManualAdcode() > 0
                 ? "手动 · " + prefs.getWeatherManualName()
-                : (city.length() > 0 ? "自动定位 · " + city : "自动定位");
+                : (city.length() > 0 ? "自动定位" + srcTag + " · " + city : "自动定位");
         if (w.usable()) {
             String t = w.reportTime != null && w.reportTime.length() >= 16
                     ? w.reportTime.substring(11, 16) : "";
@@ -1385,6 +1435,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         if (lastMinimNight == null || lastMinimNight != night) {
             lastMinimNight = night;
             io.github.ybshayu.ns.ui.minim.MinimSkin.setNight(night);
+            io.github.ybshayu.ns.ui.minim.MinimSkin.setGlass(prefs.getMinimGlass());
             if (home != null) home.refreshMinimTheme();
         }
 
@@ -1423,6 +1474,8 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         /* v1.0.2 第 3 项：导航条带亮度单独采样并缓存——换壁纸/昼夜切换才重算。 */
         navBandLum = hasCustom ? navBandBright(custom) : false;
         updateTopbarTheme();   // 导航区大字立刻跟上
+        /* v2.9.8：壁纸内容变了，极简页毛玻璃重画（MinimBackdrop 按版本号重建模糊底图） */
+        if (home != null) home.refreshMinimGlass();
     }
 
     private String wallpaperImagePath(boolean night) {
@@ -1525,6 +1578,9 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         }
         if (!AppRepo.launch(this, pkg)) {
             toast("打开 " + label + " 失败");
+        } else {
+            /* v2.9.13：任何用户主动跳转都记时刻，开机复位窗口内不再把桌面抢回来。 */
+            lastUserJumpMs = SystemClock.elapsedRealtime();
         }
     }
 

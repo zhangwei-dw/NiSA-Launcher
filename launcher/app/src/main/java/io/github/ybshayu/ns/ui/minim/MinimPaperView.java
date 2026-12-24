@@ -42,6 +42,11 @@ public class MinimPaperView extends View {
      * （页面整体亮度抬一档、蓝味收敛，与卡片 #22-28 系同调）。 */
     private static final int SKY_NIGHT = 0xFF1B2534;
 
+    /** v2.9.8：毛玻璃背景合成用（HomeScreen 给本层 alpha=0.14）。 */
+    public static int skyColor(boolean night) {
+        return night ? SKY_NIGHT : SKY_DAY;
+    }
+
     public MinimPaperView(Context c) {
         super(c);
     }

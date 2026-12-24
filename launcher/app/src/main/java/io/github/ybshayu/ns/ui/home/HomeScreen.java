@@ -53,6 +53,8 @@ public class HomeScreen extends FrameLayout {
         void onMusicToggle();
         void onMusicPrev();
         void onMusicNext();
+        /** v2.9.11：极简页音源芯片点击切换音源。 */
+        void onMusicSource(int src);
         void onSeek(float ratio);
         void onWeatherRefresh();
         /** 极简导航卡的 X：结束高德导航（发 10010）。 */
@@ -114,6 +116,11 @@ public class HomeScreen extends FrameLayout {
     }
 
     public void refreshHomeLock() { pageMinim.refreshHomeLock(); }
+
+    /** v2.9.8：壁纸/昼夜变化后刷新极简页毛玻璃卡面。 */
+    public void refreshMinimGlass() {
+        if (pageMinim != null) pageMinim.invalidateGlass();
+    }
 
     public boolean isMinimBrandLongPressed() {
         return pageIndex == 2 && pageMinim.isBrandLongPressed();
@@ -193,6 +200,11 @@ public class HomeScreen extends FrameLayout {
             public void onOpenNav() {
                 l.onOpenNav();
             }
+            /** v2.9.19：巡航信息板左下三个快捷按钮 + 音乐卡点击。 */
+            public void onSearch() { l.onSearch(); }
+            public void onGoHome() { l.onGoHome(); }
+            public void onGoCompany() { l.onGoCompany(); }
+            public void onMusicToggle() { l.onMusicToggle(); }
         });
         pageMinim.setListener(new MinimHome.Listener() {
             public void onOpenNav() {
@@ -215,6 +227,9 @@ public class HomeScreen extends FrameLayout {
             }
             public void onMusicNext() {
                 l.onMusicNext();
+            }
+            public void onMusicSource(int src) {
+                l.onMusicSource(src);
             }
             public void onWeatherRefresh() {
                 l.onWeatherRefresh();
@@ -507,7 +522,10 @@ public class HomeScreen extends FrameLayout {
         statusBar.setClockVisible(true);
 
         /* 极简页的应用网格在页面不可见时不会重建，显示时补一次。 */
-        if (index == 2) pageMinim.onShown();
+        if (index == 2) {
+            pageMinim.onShown();
+            pageMinim.invalidateGlass();
+        }
 
         if (listener != null && changed) listener.onPageChanged(pageIndex);
     }
