@@ -659,16 +659,15 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
             }
 
             public void onMusicToggle() {
-                hub.musicPlayPause();
-                refresh();
+                musicToggle();
             }
 
             public void onMusicPrev() {
-                hub.musicPrev();
+                musicSkip(false);
             }
 
             public void onMusicNext() {
-                hub.musicNext();
+                musicSkip(true);
             }
 
             /** v2.9.11：极简页音源芯片点击 → 切换车机主音源。 */
@@ -760,6 +759,10 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         stage.addView(quickPanel, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
+        /* Phase 2 决策 2：告警触发期间 EdgeFlash 须位于 QuickPanel scrim 之上，
+         * 否则 0x6605070A 遮罩会压暗约 40% 红光；保持在 toast 之下。 */
+        edgeFlash.bringToFront();
+
         /* toast */
         toast = Ui.shadowText(this, "", 15, Palette.TX, false);
         toast.setBackground(Ui.glass(13f, 0xEB080A0F, 0x28FFFFFF));
@@ -782,16 +785,15 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         dock = new DockBar(this);
         dock.setListener(new DockBar.Listener() {
             public void onMusicToggle() {
-                hub.musicPlayPause();
-                refresh();
+                musicToggle();
             }
 
             public void onPrev() {
-                hub.musicPrev();
+                musicSkip(false);
             }
 
             public void onNext() {
-                hub.musicNext();
+                musicSkip(true);
             }
 
             public void onGoHome() {
@@ -1175,10 +1177,11 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
          * 原来读 ThemeState.isNight()——它只认车灯/手动，车里没接诊断线时恒为 false，
          * 于是壁纸已经是星空、图标还挂着太阳，两套判据打架。 */
         boolean night = effectiveNight();
-        /* v2.7.4：只有极简页（固定浅纸底）才用深色字。
-         * 其余情况顶栏永远是白字 —— 背景不够亮由 WallpaperView 的顶部补黑保证，
-         * 不再"按亮度猜字色"（猜错一次就是深字糊在深底上，用户看到的就是这个）。 */
-        statusBar.setLightMode(minim && !night);
+        /* v2.7.4 + v1.0.13：极简页（浅纸底）与白天巡航第二屏（浅色天光渐变，
+         * 自家绘制、不经过 WallpaperView 顶部补黑）必须用深色字；其余情况顶栏恒白字，
+         * 背景不够亮由 WallpaperView 的顶部补黑保证，不再按亮度猜字色。 */
+        boolean cruiseDay = current < 0 && home != null && home.pageIndex() == 1 && !night;
+        statusBar.setLightMode((minim || cruiseDay) && !night);
         statusBar.setNight(night);
         /* v1.0.2 第 3 项：导航区大字改按**导航条带**自身的亮度分流（缓存值）。
          * 原来复用顶栏采样——明暗混杂壁纸上"上暗下亮"时会判反。 */
@@ -1282,7 +1285,10 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         applyNavDim();
 
         if (pages[PAGE_SETTINGS] != null && pages[PAGE_SETTINGS].getVisibility() == View.VISIBLE) {
-            ((SettingsPage) pages[PAGE_SETTINGS]).setWeatherState(weatherStateText());
+            SettingsPage sp = (SettingsPage) pages[PAGE_SETTINGS];
+            sp.setWeatherState(weatherStateText());
+            /* Phase 2 决策 1：导航/巡航中置灰并锁定「信息页显示驾驶信息」开关。 */
+            sp.setNavActive(hub.navigating() || hub.cruising());
         }
 
         /* v1.9.29 性能观测：60 秒一条，只有飞行日志开启时才落盘。 */
@@ -1317,6 +1323,20 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         }
         if (w.loading) return head + " · 获取中…";
         return head + " · 暂无数据（点开可手动选城市）";
+    }
+
+    /** 播放/暂停统一入口：发指令、立即刷新，未接音源时给明确反馈。 */
+    private void musicToggle() {
+        boolean ok = hub.musicPlayPause();
+        if (!ok) toast("当前音源未连接，无法播放");
+        refresh();
+    }
+
+    /** 上一首/下一首统一入口：发指令、立即刷新，未接音源时给明确反馈。 */
+    private void musicSkip(boolean next) {
+        boolean ok = next ? hub.musicNext() : hub.musicPrev();
+        if (!ok) toast("当前音源未连接，无法切歌");
+        refresh();
     }
 
     /** Dock 的音乐区（原来在 HomeScreen 里，Dock 搬到 Activity 后跟着搬）。 */
@@ -1540,9 +1560,9 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         }
         lastPageTxt = newPage;
 
-        Ui.retintCards(home, Palette.card(), Palette.CARD_BD);
+        Ui.retintCards(home, Palette.card(), Palette.cardBd());
         for (Page p : pages) {
-            if (p != null) Ui.retintCards(p, Palette.card(), Palette.CARD_BD);
+            if (p != null) Ui.retintCards(p, Palette.card(), Palette.cardBd());
         }
     }
 
@@ -1726,6 +1746,8 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                 if (!quickFired && !edgeFired && !pageFired && edgeSide == 0
                         && current < 0
                         && (home.pageIndex() == 0 || home.pageIndex() == 1)
+                        /* Phase 2 决策 2/3：导航/巡航中禁用边缘快捷面板，避免驾驶分心。 */
+                        && (hub == null || !(hub.navigating() || hub.cruising()))
                         && (quickPanel == null || !quickPanel.isShowing())) {
                     float qdx = ev.getX() - pageDownX;
                     float qdy = ev.getY() - pageDownY;

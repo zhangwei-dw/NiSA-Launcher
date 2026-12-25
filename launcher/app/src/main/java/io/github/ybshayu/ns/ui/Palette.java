@@ -28,9 +28,12 @@ public final class Palette {
     public static final int LYRIC = 0xFF9FD0FF; // 歌词蓝
 
     /* ---------- 质感 ---------- */
-    /** 卡片：圆角 22dp，填充 #850D1018，1dp 描边 #21FFFFFF */
+    /** 卡片：圆角 22dp，夜间填充 #850D1018，1dp 描边 #21FFFFFF */
     public static final int CARD_BG = 0x850D1018;
+    /** 方案 A：白天驾驶层提纯深蓝灰 rgba(12,20,34,.88)，消除浅底冲淡的中灰。 */
+    public static final int CARD_BG_DAY_A = 0xE00C1422;
     public static final int CARD_BD = 0x21FFFFFF;
+    public static final int CARD_BD_DAY = 0x38FFFFFF;
     public static final float CARD_R = 22f;
 
     /** 小芯片：圆角 13dp，填充 #17FFFFFF，1dp 描边 #1AFFFFFF */
@@ -40,6 +43,8 @@ public final class Palette {
 
     /** Dock：比卡片稍实，保证在亮壁纸上的可读性 */
     public static final int DOCK_BG = 0x9C0D1018;
+    /** 方案 A：白天 Dock 提纯深蓝灰 rgba(12,20,34,.92)。 */
+    public static final int DOCK_BG_DAY_A = 0xEB0C1422;
 
     /**
      * 壁纸之上的文字投影。
@@ -125,11 +130,23 @@ public final class Palette {
         return c == 0 ? TX : c;
     }
 
-    /** 卡片玻璃底色：只替换 RGB，保留 v5 原本的 alpha。 */
+    /** 卡片玻璃底色：只替换 RGB，保留昼夜方案的 alpha（夜 .52 / 昼方案 A .88）。 */
     public static int card() {
-        int c = USER[night() ? SLOT_CARD_NIGHT : SLOT_CARD_DAY];
-        if (c == 0) return CARD_BG;
-        return (c & 0x00FFFFFF) | (CARD_BG & 0xFF000000);
+        boolean n = night();
+        int base = n ? CARD_BG : CARD_BG_DAY_A;
+        int c = USER[n ? SLOT_CARD_NIGHT : SLOT_CARD_DAY];
+        if (c == 0) return base;
+        return (c & 0x00FFFFFF) | (base & 0xFF000000);
+    }
+
+    /** 卡片描边：昼间略抬保证玻璃边界清晰。 */
+    public static int cardBd() {
+        return night() ? CARD_BD : CARD_BD_DAY;
+    }
+
+    /** Dock 玻璃底色：夜 0x9C0D1018 / 昼方案 A 0xEB0C1422。 */
+    public static int dock() {
+        return night() ? DOCK_BG : DOCK_BG_DAY_A;
     }
 
     /** 普通车道箭头色。 */

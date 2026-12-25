@@ -1,0 +1,942 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NiSA Launcher · 高保真设计稿（Phase 1 视觉令牌 + Phase 2 体验规范）</title>
+<style>
+/* ==========================================================================
+   NiSA Launcher 高保真设计预览 · 单文件自包含
+   1280×720 设计空间（ScalingRoot ×1.5 → 1920×1080）
+   所有颜色/尺寸严格取自 Phase 1 视觉令牌；无外部 CDN / 字体依赖。
+   ========================================================================== */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: #070a10; color: #e6ecf5;
+  font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased; }
+body { display: flex; flex-direction: column; align-items: center; min-height: 100vh; padding-bottom: 28px; }
+
+/* ---------- 控制条 ---------- */
+.ctrl { width: 100%; background: #0d121c; border-bottom: 1px solid #1e2738;
+  padding: 12px 24px 10px; position: sticky; top: 0; z-index: 50; }
+.ctrl-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; max-width: 1520px; margin: 0 auto; }
+.ctrl-title { font-size: 14px; font-weight: 700; color: #f2f5f9; letter-spacing: .3px; white-space: nowrap; }
+.ctrl-title span { color: #4da3ff; font-weight: 600; margin-left: 6px; font-size: 12px; }
+.tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+.tab { border: 1px solid #243046; background: #131a28; color: #a2adbd; border-radius: 9px;
+  padding: 6px 12px; font-size: 13px; cursor: pointer; font-family: inherit; transition: .15s; }
+.tab:hover { color: #f2f5f9; border-color: #3a4b68; }
+.tab.on { background: #1d3352; border-color: #4da3ff; color: #a7daff; font-weight: 600; }
+.seg { display: inline-flex; background: #131a28; border: 1px solid #243046; border-radius: 9px; overflow: hidden; }
+.seg button { border: 0; background: transparent; color: #a2adbd; padding: 6px 13px; font-size: 13px;
+  cursor: pointer; font-family: inherit; }
+.seg button.on { background: #4da3ff; color: #08111f; font-weight: 700; }
+.anno-btn { border: 1px solid #243046; background: #131a28; color: #a2adbd; border-radius: 9px;
+  padding: 6px 13px; font-size: 13px; cursor: pointer; font-family: inherit; }
+.anno-btn.on { border-color: #ffb13d; background: #3a2a12; color: #ffd694; font-weight: 600; }
+.ctrl-hint { font-size: 12px; color: #78869b; margin-left: auto; }
+.ctrl-hint b { color: #ffb13d; }
+.subtabs { display: none; gap: 6px; max-width: 1520px; margin: 9px auto 0; }
+.subtabs.show { display: flex; }
+.subtab { border: 1px solid #243046; background: #121926; color: #8a96a8; border-radius: 8px;
+  padding: 4px 11px; font-size: 12px; cursor: pointer; font-family: inherit; }
+.subtab.on { border-color: #4da3ff; color: #a7daff; background: #1b2c46; font-weight: 600; }
+.mount { position: relative; margin: 22px auto 0; }
+.stage-wrap { position: relative; overflow: hidden; border-radius: 12px;
+  box-shadow: 0 26px 80px rgba(0,0,0,.68), 0 0 0 1px #1e2738; }
+.stage { width: 1280px; height: 720px; position: relative; overflow: hidden;
+  transform-origin: 0 0; color: var(--a-tx); }
+
+/* ---------- 昼夜令牌 ---------- */
+.stage[data-mode="night"] {
+  --bg-base:#0B0F18; --bg-top:#101726; --bg-bot:#1A2233;
+  --scrim-top:rgba(11,15,24,.84); --scrim-bot:rgba(11,15,24,0);
+  --mount1:rgba(51,43,63,.45); --mount2:rgba(38,27,40,.32);
+  --glow:rgba(77,163,255,.10);
+  --a-glass:rgba(13,16,24,.52); --a-glass-strong:rgba(13,16,24,.61); --a-glass-light:rgba(16,26,44,.40);
+  --a-tx:#F2F5F9; --a-tx2:#A2ADBD; --a-tx3:#8A96A8;
+  --a-acc:#4DA3FF; --a-acc-text:#A7DAFF; --a-lyric:#9FD0FF;
+  --a-grn:#34C77B; --a-red:#FF5D5D; --a-amb:#FFB13D;
+  --b-panel:rgba(32,42,56,.85); --b-pg1:rgba(35,48,67,.85); --b-pg2:rgba(28,38,53,.83);
+  --b-sheen:rgba(255,255,255,.086); --b-edge:rgba(255,255,255,.22);
+  --b-stroke:rgba(255,255,255,.13); --b-stroke-strong:rgba(255,255,255,.22);
+  --b-tx:#F2F5F9; --b-tx2:#A2ADBD; --b-tx3:#8A96A8;
+  --b-acc:#4DA3FF; --b-lyric:#9FD0FF; --b-grn:#34C77B; --b-red:#FF5D5D; --b-amb:#FFB13D;
+  --sheen:rgba(255,255,255,.086); --edge:rgba(255,255,255,.22);
+  --stroke:rgba(255,255,255,.13); --stroke-strong:rgba(255,255,255,.22);
+}
+.stage[data-mode="day"] {
+  --bg-base:#DCE6F0; --bg-top:#DCE8F5; --bg-bot:#C3D4E6;
+  --scrim-top:rgba(242,246,250,.60); --scrim-bot:rgba(242,246,250,0);
+  --mount1:rgba(160,189,217,.165); --mount2:rgba(144,176,208,.102);
+  --glow:rgba(255,255,255,.42);
+  /* 白天驾驶层采用「方案 A：提纯深蓝灰」alpha .88 + 蓝调底，消除浅底冲淡的中灰 */
+  --a-glass:rgba(12,20,34,.88); --a-glass-strong:rgba(12,20,34,.92); --a-glass-light:rgba(16,26,44,.55);
+  --a-tx:#F2F5F9; --a-tx2:#CFDEF0; --a-tx3:#A3B6CE;
+  --a-acc:#2062C4; --a-acc-text:#A7DAFF; --a-lyric:#BFE3FF;
+  --a-grn:#5BE09A; --a-red:#FF8A8A; --a-amb:#FFC766;
+  --b-panel:rgba(209,228,234,.95); --b-pg1:rgba(246,249,253,.80); --b-pg2:rgba(234,239,246,.76);
+  --b-sheen:rgba(255,255,255,.18); --b-edge:rgba(255,255,255,.70);
+  --b-stroke:rgba(255,255,255,.20); --b-stroke-strong:rgba(255,255,255,.40);
+  --b-tx:#232D3B; --b-tx2:#4A5668; --b-tx3:#5A6577;
+  --b-acc:#2062C4; --b-lyric:#2062C4; --b-grn:#137A3C; --b-red:#C62828; --b-amb:#995C00;
+  /* 方案 A：描边与高光随深蓝灰玻璃略抬，边界更清晰 */
+  --sheen:rgba(255,255,255,.22); --edge:rgba(255,255,255,.42);
+  --stroke:rgba(255,255,255,.22); --stroke-strong:rgba(255,255,255,.38);
+}
+.stage { --nav-acc:#4DA3FF; }
+
+/* ---------- 字号阶梯（9 档） ---------- */
+.t-display { font-size:96px; font-weight:700; font-style:italic; line-height:1.10; letter-spacing:-2px; }
+.t-hero    { font-size:56px; font-weight:700; font-style:italic; line-height:1.10; letter-spacing:-1px; }
+.t-nav     { font-size:40px; font-weight:700; line-height:1.10; }
+.t-title   { font-size:30px; font-weight:700; line-height:1.30; }
+.t-head    { font-size:24px; font-weight:700; line-height:1.30; }
+.t-body    { font-size:20px; font-weight:400; line-height:1.30; }
+.t-label   { font-size:18px; font-weight:400; line-height:1.30; }
+.t-caption { font-size:14px; font-weight:400; line-height:1.30; }
+.t-micro   { font-size:12px; font-weight:400; line-height:1.30; }
+.bold { font-weight:700; }
+.mono { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
+.tabnum { font-variant-numeric: tabular-nums; }
+
+/* ---------- 壁纸氛围 ---------- */
+.wall { position:absolute; inset:0; background:linear-gradient(160deg,var(--bg-top) 0%,var(--bg-base) 52%,var(--bg-bot) 100%); }
+.wall svg { position:absolute; inset:0; width:1280px; height:720px; }
+.wall .glow { position:absolute; left:340px; top:110px; width:760px; height:480px; border-radius:50%;
+  background:radial-gradient(ellipse at center, var(--glow) 0%, transparent 70%); }
+
+/* ---------- 通用卡片：Tier A（恒暗玻璃）/ Tier B（夜深灰蓝 / 昼雾白） ---------- */
+.card { position:absolute; overflow:hidden; border-radius:22px; }
+.card::before { content:""; position:absolute; left:0; right:0; top:0; height:1px; background:var(--sheen); z-index:3; }
+.card-a { background:var(--a-glass); border:1px solid var(--stroke); color:var(--a-tx);
+  backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px); }
+.card-b { background:linear-gradient(180deg,var(--b-pg1),var(--b-pg2)); border:1px solid var(--b-stroke);
+  color:var(--b-tx); backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px); }
+.card-b::before { background:var(--b-sheen); }
+.sub18 { border-radius:18px; }
+
+/* ---------- StatusBar 高 60 ---------- */
+.statusbar { position:absolute; left:0; top:0; width:1280px; height:60px; z-index:20;
+  background:linear-gradient(180deg,var(--scrim-top),var(--scrim-bot));
+  display:flex; align-items:center; padding:0 32px; color:var(--a-tx); }
+.sb-left { display:flex; align-items:center; }
+.sb-hit { width:52px; height:52px; display:flex; align-items:center; justify-content:center; flex:none; }
+.sb-ico { width:26px; height:26px; }
+.sb-sep { width:1px; height:22px; background:var(--stroke-strong); margin:0 16px; }
+.sb-city { font-size:18px; color:var(--a-tx2); margin-left:14px; white-space:nowrap; }
+.sb-clock { position:absolute; left:50%; transform:translateX(-50%); display:flex; align-items:baseline; gap:12px; }
+.sb-clock b { font-size:30px; font-weight:700; letter-spacing:.5px; font-variant-numeric:tabular-nums; }
+.sb-clock span { font-size:18px; color:var(--a-tx2); }
+.sb-right { margin-left:auto; display:flex; align-items:center; gap:10px; }
+.sb-pill { height:34px; border-radius:17px; padding:0 14px; display:flex; align-items:center; gap:8px;
+  background:var(--a-glass-strong); border:1px solid var(--stroke); font-size:18px; color:var(--a-tx2); }
+.sb-pill.cruise { color:var(--a-grn); font-weight:700; }
+.dot { width:8px; height:8px; border-radius:50%; background:var(--a-grn); display:inline-block; }
+
+/* ---------- DockBar 高 72 ---------- */
+.dock { position:absolute; left:24px; top:624px; width:1232px; height:72px; z-index:15;
+  border-radius:18px; background:var(--a-glass-strong); border:1px solid var(--stroke);
+  display:flex; align-items:center; padding:0 18px; color:var(--a-tx); overflow:hidden; }
+.dock::before { content:""; position:absolute; left:0; right:0; top:0; height:1px; background:var(--sheen); }
+.dock-prog { position:absolute; left:0; top:0; height:2px; width:52%; background:var(--nav-acc); }
+.dock-album { width:46px; height:46px; border-radius:10px; background:#123442; display:flex; align-items:center;
+  justify-content:center; color:var(--a-lyric); font-size:24px; flex:none; }
+.dock-meta { margin-left:12px; width:220px; }
+.dock-meta .n { font-size:20px; font-weight:700; }
+.dock-meta .a { font-size:14px; color:var(--a-tx2); }
+.dock-lyric { position:absolute; left:50%; transform:translateX(-50%); font-size:24px; font-weight:700; color:var(--a-lyric); }
+.dock-right { margin-left:auto; display:flex; align-items:center; gap:6px; }
+.dock-hit { width:48px; height:48px; display:flex; align-items:center; justify-content:center; }
+.dock-pill { height:44px; padding:0 16px; border-radius:12px; background:rgba(255,255,255,.08);
+  border:1px solid var(--stroke); font-size:20px; color:var(--a-tx2); display:flex; align-items:center; gap:7px; margin-left:6px; }
+
+/* ---------- 灯组胶囊 ---------- */
+.cap { position:absolute; height:88px; border-radius:44px; display:flex; align-items:center; padding:0 20px;
+  color:#fff; overflow:hidden; }
+.cap.red { background:linear-gradient(180deg,#FF6A4A,#D63026); }
+.cap.green { background:linear-gradient(180deg,#49DD8D,#12A15A); }
+.cap.dim { background:linear-gradient(180deg,#39415E,#282E48); color:#c9d3e4; }
+.stage[data-mode="night"] .cap { filter:saturate(.90); }
+.cap .num { font-size:56px; font-weight:700; font-style:italic; line-height:1; font-variant-numeric:tabular-nums; }
+.cap .lab { position:absolute; right:18px; bottom:13px; font-size:14px; font-weight:700; opacity:.92; }
+.cap .arr { position:absolute; right:18px; top:13px; font-size:20px; line-height:1; opacity:.85; }
+.cap.nav { border:1.5px solid var(--nav-acc); }
+.cap.nav .arr { color:#fff; opacity:1; }
+.cap:not(.nav) { border:1px solid var(--stroke); }
+.cap.alert-num .num { color:#fff; text-shadow:0 0 14px rgba(255,255,255,.85),0 0 3px #fff; }
+.cap .dash { font-size:40px; font-weight:700; opacity:.45; }
+
+/* ---------- chip ---------- */
+.chip { height:44px; border-radius:12px; background:rgba(255,255,255,.08); border:1px solid var(--stroke);
+  color:var(--a-tx2); display:flex; align-items:center; justify-content:center; gap:8px; font-size:20px; }
+
+/* ---------- 车道 ---------- */
+.lane-arrows { position:absolute; left:0; right:0; top:4px; height:59px; display:flex; align-items:flex-start;
+  justify-content:center; gap:22px; }
+.lane-cell { width:56px; height:59px; position:relative; display:flex; align-items:center; justify-content:center; }
+.lane-cell.on::after { content:""; position:absolute; left:8px; right:8px; bottom:0; height:3px;
+  border-radius:2px; background:var(--nav-acc); }
+.lane-advice { position:absolute; left:0; right:0; bottom:6px; text-align:center; font-size:20px;
+  font-weight:700; color:var(--a-tx); }
+
+/* ---------- 限速圆标 / 电子眼红条 ---------- */
+.limit { width:64px; height:64px; border-radius:50%; background:#F7F9FC; border:7px solid #E5362B;
+  display:flex; align-items:center; justify-content:center; color:#1A1F2B; font-size:34px; font-weight:700; }
+.eye-bar { position:absolute; height:44px; border-radius:12px; background:linear-gradient(90deg,#FF6A4A,#D63026);
+  display:flex; align-items:center; justify-content:space-between; padding:0 8px 0 16px; color:#fff; font-size:20px; font-weight:700; }
+.eye-dist { border-radius:9px; background:rgba(255,255,255,.30); padding:2px 12px; font-size:14px;
+  font-weight:700; font-variant-numeric:tabular-nums; }
+.eye-dist.big { font-size:20px; }
+.overspeed { position:absolute; height:32px; border-radius:8px; background:#C62828; color:#fff;
+  display:flex; align-items:center; padding:0 12px; font-size:20px; font-weight:700; }
+
+/* ---------- 播放控件 ---------- */
+.ctrl-btn { width:48px; height:48px; display:flex; align-items:center; justify-content:center; }
+
+/* ---------- 开关 ---------- */
+.toggle { width:52px; height:30px; border-radius:15px; background:#3b4658; position:relative; flex:none; }
+.toggle.on { background:var(--b-grn); }
+.toggle::after { content:""; position:absolute; width:24px; height:24px; border-radius:50%; background:#fff;
+  top:3px; left:3px; transition:left .2s; }
+.toggle.on::after { left:25px; }
+.toggle.disabled { opacity:.45; }
+
+/* ---------- 页面容器 ---------- */
+.page { position:absolute; inset:0; display:none; }
+.page.show { display:block; }
+
+/* ---------- 告警 / EdgeFlash 四边 9% 红光 ---------- */
+.edgeflash { position:absolute; inset:0; pointer-events:none; z-index:25; }
+.edgeflash .e-top { position:absolute; left:0; right:0; top:0; height:65px;
+  background:linear-gradient(180deg,rgba(255,59,48,.72),rgba(255,59,48,0)); }
+.edgeflash .e-bot { position:absolute; left:0; right:0; bottom:0; height:65px;
+  background:linear-gradient(0deg,rgba(255,59,48,.72),rgba(255,59,48,0)); }
+.edgeflash .e-left { position:absolute; top:0; bottom:0; left:0; width:65px;
+  background:linear-gradient(90deg,rgba(255,59,48,.72),rgba(255,59,48,0)); }
+.edgeflash .e-right { position:absolute; top:0; bottom:0; right:0; width:65px;
+  background:linear-gradient(270deg,rgba(255,59,48,.72),rgba(255,59,48,0)); }
+.edgeflash.soft { opacity:.55; }
+
+/* ---------- 标注层 ---------- */
+.anno-svg { position:absolute; inset:0; width:1280px; height:720px; pointer-events:none; z-index:60; }
+.anno-labels { position:absolute; inset:0; pointer-events:none; z-index:61; }
+.a-tag { position:absolute; font-family:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+  font-size:11px; font-weight:700; letter-spacing:.2px; padding:2px 6px; border-radius:4px;
+  white-space:nowrap; line-height:1.35; }
+.a-num { position:absolute; width:24px; height:24px; border-radius:50%; display:flex; align-items:center;
+  justify-content:center; font-size:13px; font-weight:700; color:#0b0f18; }
+.a-legend { position:absolute; left:24px; bottom:6px; font-family:ui-monospace,Menlo,monospace;
+  font-size:10px; color:#ffd694; letter-spacing:.3px; }
+.color-chip { display:inline-block; width:9px; height:9px; border-radius:2px; border:1px solid rgba(255,255,255,.4);
+  vertical-align:-1px; margin-right:3px; }
+</style>
+</head>
+<body>
+
+<div class="ctrl">
+  <div class="ctrl-row">
+    <div class="ctrl-title">NiSA Launcher · 高保真设计稿<span>1280×720 · Phase 1/2</span></div>
+    <div class="tabs" id="tabs"></div>
+    <div class="seg" id="modes">
+      <button data-mode="day">昼</button><button data-mode="night" class="on">夜</button>
+    </div>
+    <button class="anno-btn" id="annoBtn">设计标注：关</button>
+    <div class="ctrl-hint">当前为<b>干净成品态</b>，点「设计标注」核对几何与令牌</div>
+  </div>
+  <div class="subtabs" id="subtabs"></div>
+</div>
+
+<div class="mount">
+  <div class="stage-wrap" id="stageWrap">
+    <div class="stage" id="stage" data-mode="night">
+      <div class="wall" id="wall"></div>
+      <div id="pages"></div>
+      <svg class="anno-svg" id="annoSvg" viewBox="0 0 1280 720" style="display:none"></svg>
+      <div class="anno-labels" id="annoLabels" style="display:none"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ==========================================================================
+   1. 通用工具与 SVG 图标（内嵌自绘，保证单文件可移植）
+   ========================================================================== */
+const P = {
+  navAcc:'#4DA3FF', aAccText:'#A7DAFF', tx:'#F2F5F9', tx2:'#A2ADBD', tx3:'#8A96A8',
+  lyric:'#9FD0FF', grn:'#34C77B', red:'#FF5D5D', amb:'#FFB13D', sheen:'#16FFFFFF'
+};
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');}
+function box(x,y,w,h,cls,inner,extra=''){
+  return `<div class="card ${cls}" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;${extra}">${inner}</div>`;
+}
+function abs(x,y,w,h,inner,extra=''){
+  return `<div style="position:absolute;left:${x}px;top:${y}px;width:${w}px;height:${h}px;${extra}">${inner}</div>`;
+}
+function laneArrow(kind,color){
+  const c=color||'#A2ADBD', s=`stroke="${c}" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round"`;
+  let d='';
+  switch(kind){
+    case 'straight': d='M20 50 V9 M12 17 L20 9 L28 17'; break;
+    case 'left': d='M32 50 V26 Q32 15 21 15 H12 M19 8 L12 15 L19 22'; break;
+    case 'right': d='M8 50 V26 Q8 15 19 15 H28 M21 8 L28 15 L21 22'; break;
+    case 'lr': d='M20 50 V9 M12 17 L20 9 L28 17 M20 34 Q20 24 10 24 M16 18 L10 24 L16 30'; break;
+    case 'unknown': d='M12 28 H28'; break;
+    default: d='M20 50 V9 M12 17 L20 9 L28 17';
+  }
+  return `<svg viewBox="0 0 40 56" width="38" height="54"><path d="${d}" ${s}/></svg>`;
+}
+function turnBig(dir,color,size){
+  const z = size||96, c = color||'#F2F5F9';
+  const paths = {
+    left:'M78 84 V44 Q78 22 56 22 H28 M42 8 L28 22 L42 36',
+    right:'M18 84 V44 Q18 22 40 22 H68 M54 8 L68 22 L54 36',
+    straight:'M48 86 V12 M30 30 L48 12 L66 30'
+  };
+  return `<svg viewBox="0 0 96 96" width="${z}" height="${z}" fill="none" stroke="${c}" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[dir]||paths.left}"/></svg>`;
+}
+function sunIcon(size,color){
+  const c=color||'#FFB13D';
+  return `<svg viewBox="0 0 44 44" width="${size}" height="${size}" fill="none" stroke="${c}" stroke-width="2.6" stroke-linecap="round">
+    <circle cx="22" cy="22" r="8" fill="${c}" fill-opacity=".16"/>
+    <path d="M22 3v5M22 36v5M3 22h5M36 22h5M8.6 8.6l3.6 3.6M31.8 31.8l3.6 3.6M35.4 8.6l-3.6 3.6M12.2 31.8l-3.6 3.6"/></svg>`;
+}
+function playIcon(kind,color,size){
+  const c=color||'#F2F5F9', z=size||22;
+  if(kind==='play') return `<svg viewBox="0 0 24 24" width="${z}" height="${z}"><path d="M7 4l13 8-13 8z" fill="${c}"/></svg>`;
+  if(kind==='pause') return `<svg viewBox="0 0 24 24" width="${z}" height="${z}"><rect x="6" y="4" width="4" height="16" rx="1" fill="${c}"/><rect x="14" y="4" width="4" height="16" rx="1" fill="${c}"/></svg>`;
+  if(kind==='prev') return `<svg viewBox="0 0 24 24" width="${z}" height="${z}"><path d="M5 5v14" stroke="${c}" stroke-width="2.4" stroke-linecap="round"/><path d="M19 5L8 12l11 7z" fill="${c}"/></svg>`;
+  if(kind==='next') return `<svg viewBox="0 0 24 24" width="${z}" height="${z}"><path d="M19 5v14" stroke="${c}" stroke-width="2.4" stroke-linecap="round"/><path d="M5 5l11 7-11 7z" fill="${c}"/></svg>`;
+  return '';
+}
+function coverBox(size,x,y,lyricColor){
+  return abs(x,y,size,size,`
+    <div style="position:relative;width:100%;height:100%;border-radius:16px;background:#123442;display:flex;align-items:center;justify-content:center;overflow:hidden;">
+      <svg viewBox="0 0 220 220" style="position:absolute;inset:0;width:100%;height:100%;opacity:.14" fill="none" stroke="#7fd8ee" stroke-width="1.6">
+        ${[18,36,54,72,90,108].map(r=>`<circle cx="110" cy="110" r="${r}"/>`).join('')}
+      </svg>
+      <span style="position:relative;font-size:${Math.round(size*.46)}px;color:${lyricColor};line-height:1;">♪</span>
+    </div>`);
+}
+
+/* ---------- StatusBar 高 60，统一 SCRIM 渐隐 ---------- */
+function statusBar(mode){
+  const icoC = 'var(--a-tx2)';
+  const homeIco = `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="${icoC}" stroke-width="2" stroke-linejoin="round"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>`;
+  const gridIco = `<svg viewBox="0 0 24 24" width="26" height="26" fill="${icoC}"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>`;
+  const picIco = `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="${icoC}" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M4 18l5-5 4 4 3-3 4 4"/></svg>`;
+  const gearIco = `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="${icoC}" stroke-width="2"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2.2 2.2M16.8 16.8L19 19M19 5l-2.2 2.2M7.2 16.8L5 19"/></svg>`;
+  const dnIco = mode==='night'
+    ? `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="#FFB13D" stroke-width="2"><path d="M20 14.5A8 8 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>`
+    : `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="#FFB13D" stroke-width="2"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg>`;
+  return `<div class="statusbar">
+    <div class="sb-left">
+      <div class="sb-hit">${homeIco}</div><div class="sb-hit">${gridIco}</div>
+      <div class="sb-hit">${picIco}</div><div class="sb-hit">${gearIco}</div>
+      <div class="sb-sep"></div><div class="sb-hit">${dnIco}</div>
+      <div class="sb-city">◎ 台州</div>
+    </div>
+    <div class="sb-clock"><b class="tabnum">10:26</b><span>12月24日 周四</span></div>
+    <div class="sb-right">
+      <div class="sb-pill cruise"><i class="dot"></i>巡航中</div>
+      <div class="sb-pill">WiFi　热点　蓝牙</div>
+    </div>
+  </div>`;
+}
+
+/* ---------- DockBar 高 72（内页常驻） ---------- */
+function dockBar(){
+  return `<div class="dock">
+    <div class="dock-prog"></div>
+    <div class="dock-album">♪</div>
+    <div class="dock-meta"><div class="n">夜曲</div><div class="a">周杰伦</div></div>
+    <div class="dock-lyric">为你弹奏萧邦的夜曲</div>
+    <div class="dock-right">
+      <div class="dock-hit">${playIcon('prev','var(--a-tx2)')}</div>
+      <div class="dock-hit">${playIcon('play','var(--a-tx)')}</div>
+      <div class="dock-hit">${playIcon('next','var(--a-tx2)')}</div>
+      <div class="dock-pill">⌂ 回家</div><div class="dock-pill">▣ 公司</div>
+    </div>
+  </div>`;
+}
+
+/* ==========================================================================
+   2. 巡航第二屏公共构件（①~⑥ 精确几何）
+   LX=24, LW=660 | RX=700, RW=556 | GAP=16 | STATUS_H=60 | BOTTOM=24
+   ========================================================================== */
+function navCard1(opts={}){
+  const dist = opts.dist || '180';
+  const stale = !!opts.stale;
+  const inner = `
+    ${stale ? `<div class="a-tag" style="right:12px;top:12px;background:rgba(255,177,61,.20);border:1px solid rgba(255,177,61,.55);color:#FFC766;">数据延迟 30s+</div>` : ''}
+    <div style="position:absolute;left:20px;top:48px;width:96px;height:96px;display:flex;align-items:center;justify-content:center;">
+      ${turnBig('left','#F2F5F9',96)}
+    </div>
+    <div style="position:absolute;left:140px;top:26px;">
+      <div class="t-nav" style="color:var(--a-tx);"><span style="color:var(--a-acc-text);font-variant-numeric:tabular-nums;">${dist}</span> 米后</div>
+    </div>
+    <div style="position:absolute;left:140px;top:82px;" class="t-head">进入 深南大道</div>
+    <div style="position:absolute;left:140px;top:132px;color:var(--a-tx2);" class="t-label">剩余 8.6 公里 · 预计 15 分钟</div>`;
+  return box(24,76,660,192,'card-a',inner, stale?'opacity:.7;':'');
+}
+function lampCapsule2(opts={}){
+  let caps;
+  if(opts.single){
+    caps = [
+      {x:24, cls:'dim', num:'—', lab:'', arr:'', dash:true},
+      {x:248, cls:'red', num:'18', lab:'当前信号', arr:'', nav:false},
+      {x:472, cls:'dim', num:'—', lab:'', arr:'', dash:true}
+    ];
+  } else {
+    const l = opts.redLeft || '17';
+    const alert = !!opts.alert;
+    caps = [
+      {x:24, cls:'red', num:l, lab:'左转', arr:'↰', nav:true, alert:alert},
+      {x:248, cls:'red', num:'18', lab:'直行', arr:'↑', nav:false},
+      {x:472, cls:'green', num:'25', lab:'右转', arr:'→', nav:false}
+    ];
+  }
+  return caps.map(c => `<div class="cap ${c.cls} ${c.nav?'nav':''} ${c.alert?'alert-num':''}" style="left:${c.x}px;top:284px;width:212px;">
+      ${c.dash ? `<span class="dash">—</span>` : `<span class="num">${c.num}</span>`}
+      ${c.lab ? `<span class="lab">${c.lab}</span>` : ''}
+      ${c.arr ? `<span class="arr">${c.arr}</span>` : ''}
+    </div>`).join('');
+}
+function laneCard3(opts={}){
+  const lanes = [
+    {k:'left',on:false},{k:'straight',on:true},{k:'straight',on:true},{k:'straight',on:false},{k:'lr',on:false}
+  ];
+  const dots = lanes.map(l=>`<div class="lane-cell ${l.on?'on':''}">${laneArrow(l.k, l.on?'#4DA3FF':'#A2ADBD')}</div>`).join('');
+  return box(24,388,660,96,'card-a sub18',
+    `<div class="lane-arrows">${dots}</div><div class="lane-advice">请走第 2、3 车道</div>`, opts.stale?'opacity:.7;':'');
+}
+function speedCard4(opts={}){
+  const alert = !!opts.alert, stale=!!opts.stale, dist = opts.camDist || '340m';
+  return box(24,500,660,196,'card-a', `
+    ${alert ? `<div class="overspeed" style="right:96px;top:12px;">超速 +2 km/h</div>` : ''}
+    <div style="position:absolute;left:20px;top:12px;display:flex;align-items:baseline;">
+      <span class="t-display tabnum" style="color:var(--a-tx);">62</span>
+      <span style="font-size:20px;color:var(--a-tx2);margin-left:10px;">km/h</span>
+    </div>
+    <div class="limit" style="position:absolute;right:20px;top:16px;">60</div>
+    <div class="eye-bar" style="left:16px;right:16px;bottom:16px;">
+      <span>▲ 前方测速</span><span class="eye-dist ${alert?'big':''}">${dist}</span>
+    </div>`, stale?'opacity:.7;':'');
+}
+function weatherCard5(opts={}){
+  const empty = !!opts.empty;
+  const chips = ['搜索','回家','公司'].map(t=>`<div class="chip">${t}</div>`);
+  return box(700,76,556,196,'card-a', `
+    <div style="position:absolute;left:20px;top:18px;display:flex;align-items:center;gap:12px;">
+      ${sunIcon(40,'#FFB13D')}
+      <span class="t-hero tabnum" style="color:var(--a-tx);">${empty?'--°':'18°'}</span>
+      <span class="t-head" style="color:var(--a-tx);margin-left:4px;">${empty?'天气获取中':'晴'}</span>
+    </div>
+    <div class="t-caption" style="position:absolute;left:20px;top:88px;color:var(--a-tx3);">${empty?'正在连接天气服务…':'8°–16° · 东北风 3 级 · 13:00 更新'}</div>
+    <div style="position:absolute;left:20px;right:20px;bottom:16px;display:flex;gap:12px;">
+      ${chips.map(c=>c.replace('height:44px;','height:44px;flex:1;')).join('')}
+    </div>`);
+}
+function musicCard6(opts={}){
+  const empty = !!opts.empty;
+  return box(700,288,556,408,'card-a', `
+    ${coverBox(220,20,20,'var(--a-lyric)')}
+    <div style="position:absolute;left:260px;right:20px;top:0;height:240px;">
+      <div style="position:absolute;right:0;top:22px;" class="t-label">
+        <span style="color:${empty?'var(--a-tx3)':'var(--a-acc-text)'};font-weight:700;">${empty?'未播放':'▶ 播放中'}</span>
+      </div>
+      <div class="t-title" style="position:absolute;left:0;top:66px;color:var(--a-tx);">${empty?'暂无音乐':'夜曲'}</div>
+      <div class="t-label" style="position:absolute;left:0;top:112px;color:var(--a-tx2);">${empty?'连接蓝牙或插入 USB':'周杰伦 · 十一月的萧邦'}</div>
+      <div style="position:absolute;right:0;top:176px;display:flex;gap:4px;align-items:center;opacity:${empty?.45:1};">
+        <div class="ctrl-btn">${playIcon('prev','var(--a-tx2)')}</div>
+        <div class="ctrl-btn">${playIcon('play','var(--a-tx)')}</div>
+        <div class="ctrl-btn">${playIcon('next','var(--a-tx2)')}</div>
+      </div>
+    </div>
+    <div class="t-head" style="position:absolute;left:20px;right:20px;top:268px;color:var(--a-lyric);">${empty?'暂无歌词':'为你弹奏萧邦的夜曲'}</div>
+    <div style="position:absolute;left:20px;right:20px;top:332px;height:5px;border-radius:3px;background:rgba(255,255,255,.20);overflow:hidden;">
+      <div style="width:${empty?0:52}%;height:100%;background:var(--a-acc);"></div>
+    </div>
+    <div class="t-caption" style="position:absolute;left:20px;top:348px;color:var(--a-tx3);font-variant-numeric:tabular-nums;">${empty?'00:00':'01:58'}</div>
+    <div class="t-caption" style="position:absolute;right:20px;top:348px;color:var(--a-tx3);font-variant-numeric:tabular-nums;">${empty?'00:00':'03:48'}</div>`);
+}
+function cruiseFull(opts={}){
+  return statusBar(opts.mode) + navCard1(opts) + lampCapsule2(opts) + laneCard3(opts)
+       + speedCard4(opts) + weatherCard5(opts) + musicCard6(opts)
+       + (opts.edge ? `<div class="edgeflash ${opts.soft?'soft':''}">
+           <div class="e-top"></div><div class="e-bot"></div><div class="e-left"></div><div class="e-right"></div></div>` : '');
+}
+
+/* ==========================================================================
+   3. 各页面渲染器
+   ========================================================================== */
+const PAGES = {};
+
+/* --- 巡航第二屏满配态 --- */
+PAGES.cruise = o => cruiseFull(Object.assign({},o,{edge:true,soft:true}));
+
+/* --- 卡片主页满配态 --- */
+PAGES.cards = o => {
+  const travel = `<div style="position:absolute;left:20px;top:18px;display:flex;align-items:center;gap:10px;">
+      ${sunIcon(40,'#FFB13D')}<span class="t-hero tabnum" style="color:var(--a-tx);">18°</span>
+      <span class="t-head" style="margin-left:2px;">晴</span></div>
+    <div class="t-caption" style="position:absolute;left:20px;top:88px;color:var(--a-tx3);">8°–16° · 东北风 3 级</div>
+    <div style="position:absolute;left:16px;right:16px;bottom:16px;display:flex;gap:8px;">
+      ${['搜索','回家','公司'].map(t=>`<div class="chip" style="flex:1;font-size:20px;">${t}</div>`).join('')}</div>`;
+  const music = `
+    ${coverBox(120,20,20,'var(--a-lyric)')}
+    <div style="position:absolute;left:160px;top:24px;">
+      <div class="t-title">夜曲</div>
+      <div class="t-label" style="color:var(--a-tx2);margin-top:6px;">周杰伦 · 十一月的萧邦</div>
+      <div class="t-head" style="color:var(--a-lyric);margin-top:20px;">为你弹奏萧邦的夜曲</div>
+    </div>
+    <div style="position:absolute;right:20px;top:62px;display:flex;gap:6px;align-items:center;">
+      <div class="ctrl-btn">${playIcon('prev','var(--a-tx2)')}</div>
+      <div class="ctrl-btn">${playIcon('play','var(--a-tx)')}</div>
+      <div class="ctrl-btn">${playIcon('next','var(--a-tx2)')}</div>
+    </div>
+    <div style="position:absolute;left:20px;right:20px;top:151px;height:5px;border-radius:3px;background:rgba(255,255,255,.20);">
+      <div style="width:52%;height:100%;background:var(--a-acc);border-radius:3px;"></div></div>
+    <div class="t-caption" style="position:absolute;left:20px;top:166px;color:var(--a-tx3);">01:58</div>
+    <div class="t-caption" style="position:absolute;right:20px;top:166px;color:var(--a-tx3);">03:48</div>`;
+  const apps = `<div style="position:absolute;left:16px;right:16px;top:18px;display:grid;grid-template-columns:repeat(3,1fr);row-gap:18px;text-align:center;">
+      ${[['▲','高德'],['123','云盘'],['IDM','下载'],['扫','扫描'],['♪','音乐'],['⚙','设置']].map(a=>
+        `<div><div style="width:44px;height:44px;margin:0 auto 6px;border-radius:12px;background:rgba(255,255,255,.10);border:1px solid var(--stroke);display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;color:var(--a-tx);">${a[0]}</div><div style="font-size:18px;color:var(--a-tx2);">${a[1]}</div></div>`).join('')}
+    </div>`;
+  return statusBar(o.mode)
+    + navCard1() + lampCapsule2() + laneCard3()
+    + box(24,504,346,192,'card-a',travel)
+    + box(386,504,640,192,'card-a',music)
+    + box(1042,504,214,192,'card-a',apps);
+};
+
+/* --- 极简主页展开态（Tier B 三竖卡 + 导航子块 Tier A） --- */
+PAGES.minim = o => {
+  const navSub = `<div style="position:absolute;left:16px;top:16px;width:488px;height:250px;border-radius:18px;
+      background:var(--a-glass);border:1px solid var(--stroke);color:var(--a-tx);overflow:hidden;">
+      <div style="position:absolute;left:0;right:0;top:0;height:1px;background:var(--sheen);"></div>
+      <div style="position:absolute;left:16px;top:18px;width:72px;height:72px;">${turnBig('left','#F2F5F9',72)}</div>
+      <div style="position:absolute;left:104px;top:16px;" class="t-nav"><span style="color:var(--a-acc-text);">180</span> 米后</div>
+      <div style="position:absolute;left:104px;top:66px;" class="t-head">进入 深南大道</div>
+      <div style="position:absolute;left:104px;top:104px;font-size:18px;color:var(--a-tx2);">剩余 8.6 公里 · 预计 15 分钟</div>
+      <div style="position:absolute;left:16px;right:16px;top:142px;display:flex;gap:10px;">
+        <div class="cap red nav" style="position:relative;top:0;width:152px;height:52px;border-radius:26px;padding:0 14px;">
+          <span class="num" style="font-size:34px;">17</span><span class="lab" style="font-size:12px;right:12px;bottom:7px;">左转</span><span class="arr" style="font-size:16px;right:12px;top:7px;">↰</span></div>
+        <div class="cap red" style="position:relative;top:0;width:152px;height:52px;border-radius:26px;padding:0 14px;">
+          <span class="num" style="font-size:34px;">18</span><span class="lab" style="font-size:12px;right:12px;bottom:7px;">直行</span><span class="arr" style="font-size:16px;right:12px;top:7px;">↑</span></div>
+        <div class="cap green" style="position:relative;top:0;width:152px;height:52px;border-radius:26px;padding:0 14px;">
+          <span class="num" style="font-size:34px;">25</span><span class="lab" style="font-size:12px;right:12px;bottom:7px;">右转</span><span class="arr" style="font-size:16px;right:12px;top:7px;">→</span></div>
+      </div>
+      <div style="position:absolute;left:16px;right:16px;top:202px;display:flex;align-items:center;gap:8px;">
+        ${['left','straight','straight','straight','lr'].map((k,i)=>`<div style="width:40px;height:40px;display:flex;align-items:center;justify-content:center;border-bottom:3px solid ${(i===1||i===2)?'#4DA3FF':'transparent'};">${laneArrow(k,(i===1||i===2)?'#4DA3FF':'var(--a-tx3)')}</div>`).join('')}
+        <span style="margin-left:auto;font-size:20px;font-weight:700;color:var(--a-tx);">请走第 2、3 车道</span>
+      </div>
+    </div>`;
+  const carSrc = o.mode==='day' ? '../../launcher/app/src/main/res/drawable-nodpi/mm_car_suv.png'
+                               : '../../launcher/app/src/main/res/drawable-nodpi/mm_car_suv_drak.png';
+  const carFallback = `<svg viewBox="0 0 140 220" width="150" height="240"><ellipse cx="70" cy="110" rx="46" ry="98" fill="var(--b-tx3)" opacity=".22"/><rect x="38" y="34" width="64" height="152" rx="26" fill="var(--b-tx3)" opacity=".45"/><rect x="46" y="52" width="48" height="44" rx="10" fill="var(--b-tx2)" opacity=".5"/></svg>`;
+  return statusBar(o.mode)
+    + box(24,76,520,620,'card-b', navSub + `
+      <div style="position:absolute;left:0;right:0;top:282px;bottom:96px;display:flex;align-items:center;justify-content:center;">
+        <img src="${carSrc}" alt="车模" style="height:250px;width:auto;object-fit:contain;filter:drop-shadow(0 10px 18px rgba(0,0,0,.18));" onerror="this.style.display='none';this.nextElementSibling.style.display='block';">
+        <div style="display:none;">${carFallback}</div>
+      </div>
+      <div style="position:absolute;left:20px;right:20px;bottom:72px;height:5px;border-radius:3px;background:var(--b-tx3);opacity:.25;">
+        <div style="width:64%;height:100%;background:var(--b-acc);border-radius:3px;"></div></div>
+      <div style="position:absolute;left:20px;bottom:26px;font-size:18px;color:var(--b-tx2);display:flex;align-items:center;gap:8px;">🔒 导航中 · 已锁定当前页</div>
+      <div style="position:absolute;right:20px;bottom:26px;font-size:14px;color:var(--b-tx3);opacity:.45;">⤢</div>`)
+    + box(560,76,340,620,'card-b', `
+      <div style="position:absolute;right:16px;top:14px;font-size:14px;color:var(--b-tx3);opacity:.45;">⤢</div>
+      <div style="position:absolute;left:0;right:0;top:70px;text-align:center;font-style:normal;font-size:96px;font-weight:700;" class="t-display">11:37</div>
+      <div style="position:absolute;left:0;right:0;top:184px;text-align:center;font-size:18px;color:var(--b-tx2);">12月24日 周四 · 台州</div>
+      <div style="position:absolute;left:0;right:0;top:246px;display:flex;align-items:center;justify-content:center;gap:12px;">
+        ${sunIcon(40,'var(--b-amb)')}<span class="t-hero" style="font-style:normal;font-size:56px;font-weight:700;">18°</span><span class="t-head">晴</span></div>
+      <div style="position:absolute;left:0;right:0;top:332px;text-align:center;font-size:14px;color:var(--b-tx3);">8°–16° · 东北风 3 级 · 13:00 更新</div>
+      <div style="position:absolute;left:20px;right:20px;top:392px;height:1px;background:var(--b-stroke);"></div>
+      <div style="position:absolute;left:20px;right:20px;top:418px;display:grid;grid-template-columns:repeat(3,1fr);row-gap:22px;text-align:center;">
+        ${[['▲','高德'],['123','云盘'],['IDM','下载'],['扫','扫描'],['♪','音乐'],['⚙','设置']].map(a=>
+          `<div><div style="width:48px;height:48px;margin:0 auto 6px;border-radius:13px;background:var(--b-panel);border:1px solid var(--b-stroke);display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;color:var(--b-tx);">${a[0]}</div><div style="font-size:18px;color:var(--b-tx2);">${a[1]}</div></div>`).join('')}
+      </div>
+      <div style="position:absolute;left:20px;bottom:20px;width:88px;height:48px;border-radius:12px;background:var(--b-panel);border:1px solid var(--b-stroke);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;">
+        <span style="font-size:18px;font-weight:700;letter-spacing:.5px;color:var(--b-tx);">NiSA</span>
+        <span style="width:60px;height:3px;border-radius:2px;background:var(--b-stroke-strong);overflow:hidden;display:block;"><i style="display:block;width:64%;height:100%;background:var(--b-acc);"></i></span>
+      </div>`)
+    + box(916,76,340,620,'card-b', `
+      <div style="position:absolute;right:16px;top:14px;font-size:14px;color:var(--b-tx3);opacity:.45;">⤢</div>
+      ${coverBox(140,20,24,'var(--b-lyric)')}
+      <div class="t-title" style="position:absolute;left:180px;top:32px;">夜曲</div>
+      <div class="t-label" style="position:absolute;left:180px;top:74px;color:var(--b-tx2);">周杰伦</div>
+      <div style="position:absolute;left:20px;top:184px;display:flex;gap:8px;">
+        ${['蓝牙','USB','FM'].map(t=>`<span style="height:28px;padding:0 12px;border-radius:8px;background:var(--b-panel);border:1px solid var(--b-stroke);font-size:14px;color:var(--b-tx2);display:flex;align-items:center;">${t}</span>`).join('')}</div>
+      <div class="t-head" style="position:absolute;left:20px;right:20px;top:246px;text-align:center;color:var(--b-lyric);">为你弹奏萧邦的夜曲</div>
+      <div style="position:absolute;left:20px;right:20px;bottom:132px;height:5px;border-radius:3px;background:var(--b-stroke-strong);">
+        <div style="width:52%;height:100%;background:var(--b-acc);border-radius:3px;"></div></div>
+      <div style="position:absolute;left:20px;bottom:106px;font-size:14px;color:var(--b-tx3);">01:58</div>
+      <div style="position:absolute;right:20px;bottom:106px;font-size:14px;color:var(--b-tx3);">03:48</div>
+      <div style="position:absolute;left:0;right:0;bottom:34px;display:flex;justify-content:center;gap:22px;align-items:center;">
+        <div class="ctrl-btn">${playIcon('prev','var(--b-tx)')}</div>
+        <div class="ctrl-btn">${playIcon('play','var(--b-tx)')}</div>
+        <div class="ctrl-btn">${playIcon('next','var(--b-tx)')}</div>
+      </div>`)
+    // 把手胶囊 8×96（不可点），位于卡间隙
+    + `<div style="position:absolute;left:552px;top:340px;width:8px;height:96px;border-radius:4px;background:rgba(255,255,255,.52);"></div>`
+    + `<div style="position:absolute;left:908px;top:340px;width:8px;height:96px;border-radius:4px;background:rgba(255,255,255,.52);"></div>`;
+};
+
+/* --- 告警并发态 --- */
+PAGES.alert = o => cruiseFull(Object.assign({},o,{
+  edge:true, soft:false, alert:true, redLeft:'4', camDist:'80m'
+}));
+
+/* --- 降级与空态（子态切换） --- */
+PAGES.degraded = o => {
+  const sub = o.sub || 'off2';
+  if(sub==='off2'){
+    return statusBar(o.mode)
+      + abs(24,76,660,620,`<div style="position:absolute;inset:0;border:1px dashed rgba(255,255,255,.22);border-radius:22px;display:flex;align-items:center;justify-content:center;color:var(--a-tx3);font-size:20px;">驾驶区已隐藏（开关 2 关闭）</div>`)
+      + weatherCard5() + musicCard6();
+  }
+  if(sub==='stale') return cruiseFull(Object.assign({},o,{stale:true,edge:true,soft:true}));
+  if(sub==='single') return cruiseFull(Object.assign({},o,{single:true,edge:true,soft:true}));
+  if(sub==='noweather') return cruiseFull(Object.assign({},o,{empty:true,edge:true,soft:true}));
+  if(sub==='nomusic'){
+    let h = statusBar(o.mode)+navCard1()+lampCapsule2()+laneCard3()+speedCard4()+weatherCard5()+musicCard6({empty:true});
+    return h;
+  }
+  return cruiseFull(o);
+};
+
+/* --- 快捷面板 2×2 --- */
+PAGES.quick = o => {
+  const tile = (ic,name)=>`<div style="border-radius:16px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.13);
+      height:196px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:#F2F5F9;">
+      <span style="font-size:40px;line-height:1;">${ic}</span><span style="font-size:20px;font-weight:700;">${name}</span></div>`;
+  return cruiseFull(Object.assign({},o,{edge:false})) + `
+    <div style="position:absolute;inset:0;background:rgba(5,7,10,.40);z-index:30;"></div>
+    <div style="position:absolute;left:24px;top:96px;width:520px;height:548px;border-radius:22px;z-index:35;
+        background:var(--a-glass-strong);border:1px solid var(--stroke-strong);backdrop-filter:blur(18px);padding:18px;">
+      <div style="height:1px;background:var(--sheen);margin:-18px -18px 14px;"></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;">
+        <span class="t-head">快捷面板</span><span class="t-caption" style="color:var(--a-tx3);">长按图标更换</span></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
+        ${tile('⌂','回家')}${tile('▣','公司')}${tile('⌕','搜索')}${tile('♪','音乐')}
+      </div>
+      <div style="position:absolute;left:60px;top:214px;width:190px;border-radius:14px;z-index:40;
+          background:rgba(24,30,42,.96);border:1px solid var(--stroke-strong);padding:8px;box-shadow:0 12px 30px rgba(0,0,0,.45);">
+        <div style="height:42px;border-radius:8px;display:flex;align-items:center;padding:0 12px;color:var(--a-tx);font-size:20px;">更换为…</div>
+        <div style="height:42px;border-radius:8px;display:flex;align-items:center;padding:0 12px;color:#FF8A8A;font-size:20px;">清空此格</div>
+      </div>
+    </div>`;
+};
+
+/* --- 内页设置 --- */
+PAGES.settings = o => {
+  const switches = [
+    [0,'导航时压暗壁纸','导航中降低壁纸亮度',true,false],
+    [1,'卡片页显示导航信息','关闭后卡片页仅剩天气/音乐/应用三卡',true,false],
+    [2,'信息页显示驾驶信息','关闭后只保留天气与音乐，导航/灯组/车道/车速全隐藏',true,true],
+    [3,'锁定当前主页','开启后左右滑动不切换主页',false,false],
+    [4,'极简页毛玻璃效果','卡片模糊壁纸 · 关闭恢复纯色卡面',true,false],
+    [5,'USB 随机播放','重插 U 盘后保持随机模式',false,false]
+  ];
+  const left = box(24,76,566,532,'card-a', `
+    <div class="t-head" style="position:absolute;left:20px;top:16px;">桌面</div>
+    ${switches.map((s,i)=>`<div style="position:absolute;left:20px;right:20px;top:${56+i*88}px;height:88px;
+        border-top:1px solid var(--stroke);display:flex;align-items:center;gap:12px;">
+        <div style="flex:1;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span style="font-size:20px;font-weight:700;color:var(--a-tx);">${s[1]}</span>
+            ${s[4]?`<span style="font-size:14px;color:#FFC766;background:rgba(255,177,61,.16);border:1px solid rgba(255,177,61,.45);border-radius:6px;padding:1px 6px;">导航中置灰</span>`:''}
+          </div>
+          <div style="font-size:14px;color:var(--a-tx2);margin-top:4px;">${s[2]}</div>
+        </div>
+        <div class="toggle ${s[3]?'on':''} ${s[4]?'disabled':''}"></div>
+      </div>`).join('')}`);
+  const groups = [
+    ['中性', ['#F2F5F9','#D6E3F2','#A7B7C9','#7A8CA3','#4A5A72','#232D3B','#8D99AE','#C0C9D6','#E2E8F0']],
+    ['暖色', ['#FFE3C2','#FFC766','#FFB13D','#F08A4B','#E4573D','#C62828','#F6B8A8','#D98C72','#B05E42']],
+    ['冷色', ['#BFE3FF','#A7DAFF','#4DA3FF','#2062C4','#5BE09A','#34C77B','#8BE3C4','#6C9BD2','#3A6EA5']]
+  ];
+  let recommended = 0;
+  const right = box(606,76,650,532,'card-a', `
+    <div style="position:absolute;left:20px;top:16px;" class="t-head">颜色自定义</div>
+    <div class="t-caption" style="position:absolute;left:20px;top:48px;color:var(--a-tx3);">27 色 · 3 组 × 9 色 · 前 6 色标「驾驶推荐」并附对比度</div>
+    <div style="position:absolute;right:20px;top:18px;height:34px;padding:0 12px;border-radius:10px;background:rgba(255,255,255,.08);border:1px solid var(--stroke);display:flex;align-items:center;font-size:14px;color:var(--a-tx2);">恢复默认</div>
+    ${groups.map((g,gi)=>`
+      <div style="position:absolute;left:20px;right:20px;top:${84+gi*168}px;height:158px;border-radius:14px;background:rgba(255,255,255,.04);border:1px solid var(--stroke);padding:12px 14px;">
+        <div style="font-size:18px;font-weight:700;color:var(--a-tx);margin-bottom:10px;">${g[0]} <span style="font-size:14px;color:var(--a-tx3);font-weight:400;">/ 9 色</span></div>
+        <div style="display:grid;grid-template-columns:repeat(9,1fr);gap:8px;">
+          ${g[1].map(col=>{
+            recommended++; const rec = recommended<=6;
+            const aa = rec ? (recommended<=3?'AAA':'AA') : '';
+            return `<div style="text-align:center;">
+              <div style="width:36px;height:36px;border-radius:50%;background:${col};border:2px solid ${rec?'#34C77B':'rgba(255,255,255,.35)'};margin:0 auto;"></div>
+              <div style="font-size:12px;color:${rec?'#A7DAFF':'var(--a-tx3)'};margin-top:4px;">${rec?'推荐 '+aa:''}</div>
+            </div>`;
+          }).join('')}
+        </div>
+      </div>`).join('')}`);
+  return statusBar(o.mode)+left+right+dockBar();
+};
+
+/* --- 内页：应用 / 壁纸 / 场景 --- */
+PAGES.inner = o => {
+  const sub = o.sub || 'apps';
+  let content = '';
+  if(sub==='apps'){
+    const names = ['高德导航','123云盘','IDM+','AI扫描','音乐','天气','设置','相机','蓝牙','文件管理','日历','时钟','地图','相册','计算器','浏览器','录音机','车机助手'];
+    const glyphs = ['▲','123','IDM','◎','♪','☀','⚙','▣','ᛒ','▤','▦','◷','⌖','▧','÷','🌐','◉','✦'];
+    content = box(24,76,1232,532,'card-a', `
+      <div style="position:absolute;left:20px;top:18px;display:flex;gap:10px;align-items:center;">
+        ${['全部','用户','系统'].map((t,i)=>`<div style="height:44px;padding:0 20px;border-radius:12px;background:${i===0?'rgba(77,163,255,.20)':'rgba(255,255,255,.08)'};border:1px solid ${i===0?'#4DA3FF':'var(--stroke)'};display:flex;align-items:center;font-size:20px;font-weight:700;color:${i===0?'#A7DAFF':'var(--a-tx2)'};">${t}</div>`).join('')}
+      </div>
+      <div style="position:absolute;right:20px;top:18px;height:44px;padding:0 20px;border-radius:12px;background:rgba(255,255,255,.08);border:1px solid var(--stroke);display:flex;align-items:center;font-size:20px;color:var(--a-tx2);">编辑</div>
+      <div style="position:absolute;left:40px;right:40px;top:92px;display:grid;grid-template-columns:repeat(6,1fr);row-gap:34px;text-align:center;">
+        ${names.map((n,i)=>`<div><div style="width:64px;height:64px;margin:0 auto 10px;border-radius:16px;background:rgba(255,255,255,.10);border:1px solid var(--stroke);display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:700;color:var(--a-tx);">${glyphs[i]}</div><div style="font-size:18px;color:var(--a-tx2);">${n}</div></div>`).join('')}
+      </div>
+      <div style="position:absolute;bottom:16px;left:0;right:0;text-align:center;display:flex;gap:8px;justify-content:center;">
+        ${Array.from({length:10}).map((_,i)=>`<i style="width:${i===0?18:6}px;height:6px;border-radius:3px;background:${i===0?'#4DA3FF':'rgba(255,255,255,.25)'};display:block;"></i>`).join('')}
+      </div>`);
+  } else if(sub==='wallpaper'){
+    content = box(24,76,1232,532,'card-a', `
+      <div class="t-head" style="position:absolute;left:20px;top:16px;">壁纸</div>
+      <div style="position:absolute;left:20px;top:62px;display:flex;gap:16px;">
+        <div style="width:280px;height:170px;border-radius:16px;overflow:hidden;position:relative;border:1px solid var(--stroke-strong);background:linear-gradient(160deg,#DCE8F5,#C3D4E6);">
+          <svg viewBox="0 0 280 170" style="position:absolute;inset:0;width:100%;height:100%;"><polygon points="0,130 80,80 160,120 230,70 280,110 280,170 0,170" fill="rgba(160,189,217,.4)"/></svg>
+          <span style="position:absolute;left:12px;top:10px;font-size:18px;font-weight:700;color:#232D3B;">昼 / 天光雾蓝</span></div>
+        <div style="width:280px;height:170px;border-radius:16px;overflow:hidden;position:relative;border:1px solid var(--stroke-strong);background:linear-gradient(160deg,#101726,#1A2233);">
+          <svg viewBox="0 0 280 170" style="position:absolute;inset:0;width:100%;height:100%;"><polygon points="0,130 80,80 160,120 230,70 280,110 280,170 0,170" fill="rgba(51,43,63,.5)"/></svg>
+          <span style="position:absolute;left:12px;top:10px;font-size:18px;font-weight:700;color:#F2F5F9;">夜 / 深蓝灰</span></div>
+        <div style="width:280px;height:170px;border-radius:16px;border:1px dashed var(--stroke-strong);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:var(--a-tx2);font-size:20px;">
+          <span style="font-size:32px;">＋</span>添加静态 / 动态壁纸</div>
+      </div>
+      <div class="t-head" style="position:absolute;left:20px;top:258px;">预设</div>
+      <div style="position:absolute;left:20px;right:20px;top:304px;display:grid;grid-template-columns:repeat(6,1fr);gap:16px;">
+        ${[['#1B3A5C','雾蓝远山'],['#2C2A4A','暮色山脊'],['#DCE8F5','晨雾'],['#0F1726','深海夜'],['#26465B','极光蓝'],['#3A3F52','岩灰']].map((p,i)=>`
+          <div><div style="height:112px;border-radius:14px;background:linear-gradient(160deg,${p[0]},#0b0f18);border:2px solid ${i===0?'#4DA3FF':'var(--stroke)'};"></div>
+          <div style="font-size:18px;color:var(--a-tx2);margin-top:8px;text-align:center;">${p[1]}</div></div>`).join('')}
+      </div>`);
+  } else {
+    content = box(24,76,1232,532,'card-a', `
+      <div class="t-head" style="position:absolute;left:20px;top:16px;">场景助手</div>
+      <div style="position:absolute;left:20px;right:20px;top:72px;display:grid;grid-template-columns:repeat(3,1fr);gap:16px;">
+        ${[['巡航','自动显示导航/灯组/车道/限速','#4DA3FF'],['回家','一键导航回家 · 联动空调','#34C77B'],['公司','一键导航公司 · 播放列表','#FFB13D'],['静音','导航提示降音 · 隐藏娱乐','#A7B7C9'],['夜行','压暗壁纸 · 切换夜间令牌','#2062C4'],['停车','显示停车位置与电量','#5BE09A']].map(s=>`
+          <div style="height:132px;border-radius:18px;background:rgba(255,255,255,.06);border:1px solid var(--stroke);padding:18px;">
+            <div style="display:flex;align-items:center;gap:10px;"><i style="width:10px;height:10px;border-radius:50%;background:${s[2]};"></i><span style="font-size:24px;font-weight:700;color:var(--a-tx);">${s[0]}</span></div>
+            <div style="font-size:18px;color:var(--a-tx2);margin-top:12px;">${s[1]}</div>
+          </div>`).join('')}
+      </div>`);
+  }
+  return statusBar(o.mode)+content+dockBar();
+};
+
+/* ==========================================================================
+   4. 标注层（严格对应 Phase 1 几何与令牌）
+   ========================================================================== */
+function aTag(x,y,text,bg='rgba(11,15,24,.85)',fg='#A7DAFF',bd='#4DA3FF'){
+  return `<div class="a-tag" style="left:${x}px;top:${y}px;background:${bg};color:${fg};border:1px solid ${bd};">${text}</div>`;
+}
+function aNum(x,y,n,color='#4DA3FF'){
+  return `<div class="a-num" style="left:${x}px;top:${y}px;background:${color};">${n}</div>`;
+}
+function buildAnnotations(page,sub,mode){
+  let svg='', labels='';
+  const C='#4DA3FF', Y='#FFB13D', G='#34C77B', R='#FF5D5D', W='rgba(255,255,255,.55)';
+  const dash=(x,y,w,h,c=C,op=.9)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="none" stroke="${c}" stroke-width="1" stroke-dasharray="5 4" opacity="${op}"/>`;
+  const line=(x1,y1,x2,y2,c=C,w=1,d='')=>`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${c}" stroke-width="${w}" ${d?`stroke-dasharray="${d}"`:''}/>`;
+  const arrow=(x1,y1,x2,y2,c=Y)=>`<path d="M${x1} ${y1} L${x2} ${y2}" stroke="${c}" stroke-width="2" fill="none" marker-end="url(#ah)"/>`;
+  const head=`<defs><marker id="ah" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto"><path d="M0 0 L9 4.5 L0 9 z" fill="${Y}"/></marker></defs>`;
+  const dimH=(x1,x2,y,t,c=W)=>{svg+=line(x1,y,x2,y,c,1)+line(x1,y-5,x1,y+5,c)+line(x2,y-5,x2,y+5,c);labels+=aTag((x1+x2)/2-42,y-17,t,'rgba(11,15,24,.82)','#FFD694','#7A6338');};
+  const dimV=(y1,y2,x,t,c=W)=>{svg+=line(x,y1,x,y2,c,1)+line(x-5,y1,x+5,y1,c)+line(x-5,y2,x+5,y2,c);labels+=aTag(x+6,(y1+y2)/2-9,t,'rgba(11,15,24,.82)','#FFD694','#7A6338');};
+
+  svg+=head;
+  // 全局安全边距与 StatusBar / Bottom
+  svg+=dash(0,0,1280,60,W,.35);
+  svg+=dash(24,60,1232,636,'#4DA3FF',.22);
+  dimH(0,24,710,'MARGIN 24');
+  dimH(1256,1280,710,'24');
+  dimV(60,76,8,'GAP 16');
+  labels+=aTag(28,2,'STATUS_H 60 · SCRIM 0xD6→0x00', 'rgba(11,15,24,.85)','#A7DAFF',C);
+
+  if(page==='cruise'||page==='alert'||page==='degraded'){
+    // 左栏 24..684 / 右栏 700..1256 / 16px 栏间距
+    svg+=dash(24,76,660,620,C,.85)+dash(700,76,556,620,G,.75);
+    dimH(24,684,706,'LX=24  LW=660');
+    dimH(700,1256,706,'RX=700  RW=556');
+    dimH(684,700,700,'16');
+    dimV(76,268,14,'① h=192');
+    dimV(284,372,14,'② h=88');
+    dimV(388,484,14,'③ h=96');
+    dimV(500,696,14,'④ h=196');
+    // 区块编号 ①~⑥
+    labels+=aNum(676,80,'①')+aNum(676,288,'②')+aNum(676,392,'③')+aNum(676,504,'④')
+           +aNum(1244,80,'⑤',G)+aNum(1244,292,'⑥',G);
+    // 眼动 F 型主扫描列：①→②→③→④，再 ⑤→⑥
+    svg+=arrow(340,180,340,278)+arrow(340,300,340,382)+arrow(340,408,340,494);
+    svg+=arrow(700,180,730,180,Y)+arrow(980,210,980,284,Y);
+    labels+=aTag(352,232,'眼动 F 型主扫描列：①②③④ glance ≤1.5s','rgba(11,15,24,.9)','#FFD694',Y);
+    // 点击热区
+    svg+=dash(24,76,660,192,G,.9); // ① 导航点击热区
+    labels+=aTag(34,252,'① 点击热区 660×192 → 打开导航', 'rgba(11,35,26,.9)','#8BE3C4',G);
+    [ [24,284,212,88],[248,284,212,88],[472,284,212,88] ].forEach(r=>{
+      svg+=dash(r[0],r[1],r[2],r[3],R,.7);
+      labels+=aTag(r[0]+6,r[1]+r[3]-16,'无点击', 'rgba(11,15,24,.85)','#FF8A8A',R);
+    });
+    svg+=dash(24,388,660,96,R,.7)+dash(24,500,660,196,R,.7);
+    labels+=aTag(34,474,'③ 无点击 660×96', 'rgba(11,15,24,.85)','#FF8A8A',R);
+    // ⑤ 三 chip 热区
+    [720,896,1072].forEach((x,i)=>{
+      svg+=dash(x,212,164,44,G,.9);
+      labels+=aTag(x+4,218,['搜索 164×44','回家 164×44','公司 164×44'][i],'rgba(11,35,26,.88)','#8BE3C4',G);
+    });
+    // ⑥ 整卡热区
+    svg+=dash(700,288,556,408,G,.9);
+    labels+=aTag(710,682,'⑥ 整卡热区 556×408 → 音乐控制', 'rgba(11,35,26,.9)','#8BE3C4',G);
+    // 令牌色值标签
+    const tok = mode==='night'
+      ? ['BG_BASE #0B0F18','GLASS 0x850D1018','NAV_ACC #4DA3FF','ACC_TEXT #A7DAFF']
+      : ['BG_BASE #DCE6F0','GLASS 0xB80D1018','NAV_ACC #4DA3FF','ACC_TEXT #A7DAFF'];
+    labels+=aTag(720,10,tok.join('  |  '),'rgba(11,15,24,.86)','#A7DAFF',C);
+    // EdgeFlash 四边 9% 红光位置
+    if(page==='cruise'||page==='alert'||(page==='degraded'&&sub!=='off2')){
+      svg+=`<path d="M0 65 H65 V0 M1215 0 V65 H1280 M0 655 H65 V720 M1215 720 V655 H1280" stroke="${R}" stroke-width="2" fill="none" stroke-dasharray="6 4"/>`;
+      labels+=aTag(72,68,'EdgeFlash 四边 9% · 65px（超速 >60）','rgba(40,10,10,.9)','#FF8A8A',R);
+    }
+    if(page==='alert'){
+      labels+=aTag(420,500,'超速 +2 km/h · 20px 红徽标','rgba(40,10,10,.9)','#FF8A8A',R);
+      labels+=aTag(28,378,'② 红灯 <5s 仅数字强调，不整块闪','rgba(40,10,10,.9)','#FF8A8A',R);
+      labels+=aTag(430,668,'P2 电子眼 <100m 距离加大至 20','rgba(40,10,10,.9)','#FF8A8A',R);
+    }
+    if(page==='degraded'){
+      const msg = {
+        off2:'开关 2 关闭：仅 ⑤⑥，驾驶区全隐藏',
+        stale:'数据陈旧 30s+：①②③④ alpha 0.7 + ①「数据延迟 30s+」角标',
+        single:'单灯占位：中槽当前信号，左右灰底「—」，严禁拼造三方向',
+        noweather:'无天气：「--° 天气获取中」',
+        nomusic:'无音乐：「暂无歌词」空态，禁止硬编码假歌词'
+      }[sub];
+      labels+=aTag(300,72,msg,'rgba(11,15,24,.92)','#FFD694',Y);
+    }
+  }
+  else if(page==='cards'){
+    svg+=dash(24,76,660,408,C,.85);
+    svg+=dash(24,504,1232,192,G,.85);
+    labels+=aNum(676,80,'NavZone')+aNum(1244,508,'三卡',G);
+    dimV(484,504,682,'不重叠 20');
+    dimH(24,370,706,'Travel 346');
+    dimH(386,1026,706,'Music 640 · w1.85');
+    dimH(1042,1256,706,'App 214 · w0.62');
+    svg+=`<rect x="0" y="60" width="192" height="660" fill="rgba(77,163,255,.08)" stroke="${C}" stroke-dasharray="6 4"/>
+          <rect x="1088" y="60" width="192" height="660" fill="rgba(77,163,255,.08)" stroke="${C}" stroke-dasharray="6 4"/>`;
+    labels+=aTag(28,66,'左 15% 快捷面板触发带','rgba(11,20,38,.9)','#A7DAFF',C);
+    labels+=aTag(1040,66,'右 15% 快捷面板触发带','rgba(11,20,38,.9)','#A7DAFF',C);
+    labels+=aTag(34,488,'NavZone 与三卡不重叠边界 · Tier A 恒暗','rgba(11,15,24,.9)','#FFD694',Y);
+  }
+  else if(page==='minim'){
+    svg+=dash(24,76,520,620,C)+dash(560,76,340,620,G)+dash(916,76,340,620,G);
+    svg+=dash(40,92,488,250,'#FFB13D',.95);
+    dimH(544,560,700,'16');
+    dimH(900,916,700,'16');
+    labels+=aTag(44,96,'导航子块始终 Tier A 暗玻璃','rgba(11,15,24,.92)','#A7DAFF',C);
+    labels+=aTag(548,300,'把手 8×96 不可点','rgba(11,15,24,.9)','#FFD694',Y);
+    labels+=aTag(904,300,'把手 8×96 不可点','rgba(11,15,24,.9)','#FFD694',Y);
+    labels+=aTag(400,102,'⤢ 14px TX3 45% 双击','rgba(11,15,24,.88)','#FFD694',Y);
+    labels+=aTag(574,632,'NiSA 品牌区 88×48 锁进度条','rgba(11,15,24,.9)','#FFD694',Y);
+    labels+=aTag(40,650,'车模弹性空档 · mm_car_suv*.png','rgba(11,15,24,.9)','#8BE3C4',G);
+    labels+=aTag(340,16,mode==='day'?'Tier B 昼 #D1E4EAF2 + #232D3B':'Tier B 夜 0xD9202A38 + #F2F5F9','rgba(11,15,24,.9)','#A7DAFF',C);
+  }
+  else if(page==='quick'){
+    svg+=`<rect x="0" y="60" width="192" height="660" fill="rgba(77,163,255,.10)" stroke="${C}" stroke-dasharray="6 4"/>
+          <rect x="1088" y="60" width="192" height="660" fill="rgba(77,163,255,.10)" stroke="${C}" stroke-dasharray="6 4"/>`;
+    svg+=dash(24,96,520,548,G,.9);
+    labels+=aTag(28,66,'左右 15% 上滑唤出 · scrim rgba(5,7,10,.40)','rgba(11,20,38,.9)','#A7DAFF',C);
+    labels+=aTag(40,104,'box r22 padding 18/14 · tile r16 rgba(255,255,255,.12)','rgba(11,35,26,.9)','#8BE3C4',G);
+    labels+=aTag(60,366,'长按更换浮层含「清空此格」','rgba(11,15,24,.92)','#FFD694',Y);
+  }
+  else if(page==='settings'){
+    svg+=dash(24,76,566,532,C)+dash(606,76,650,532,C);
+    dimH(24,590,706,'左 weight 1');
+    dimH(606,1256,706,'右 weight 1.15');
+    labels+=aTag(30,80,'6 开关 · 修订文案 · 开关2 导航中置灰','rgba(11,15,24,.92)','#FFD694',Y);
+    labels+=aTag(612,80,'27 色板 → 3 组 × 9 色 · 前 6 色「驾驶推荐」AA/AAA','rgba(11,15,24,.92)','#A7DAFF',C);
+    labels+=aTag(30,608,'DockBar 高 72 常驻','rgba(11,15,24,.92)','#8BE3C4',G);
+  }
+  else if(page==='inner'){
+    labels+=aTag(30,80,sub==='apps'?'Apps 6 列 + 全部/用户/系统 + 编辑胶囊':sub==='wallpaper'?'昼夜双槽 + 预设 + 添加静态/动态壁纸':'Scenario 每行 3 卡','rgba(11,15,24,.92)','#A7DAFF',C);
+    labels+=aTag(30,608,'DockBar 高 72 常驻','rgba(11,15,24,.92)','#8BE3C4',G);
+  }
+  labels+=`<div class="a-legend">PHASE 1 · 8px 栅格 / 4px 微调 · 主卡 r22 分区 r18 chip r12 · 1px STROKE · 无外投影 · NAV_ACC #4DA3FF</div>`;
+  return {svg,labels};
+}
+
+/* ==========================================================================
+   5. 状态与交互
+   ========================================================================== */
+const TABS = [
+  ['cruise','巡航第二屏'],['cards','卡片主页'],['minim','极简主页'],
+  ['alert','告警并发态'],['degraded','降级与空态'],['quick','快捷面板'],
+  ['settings','内页设置'],['inner','内页应用·壁纸·场景']
+];
+const SUBS = {
+  degraded:[['off2','开关2关闭'],['stale','数据陈旧30s+'],['single','单灯占位'],['noweather','无天气'],['nomusic','无音乐空态']],
+  inner:[['apps','应用'],['wallpaper','壁纸'],['scenario','场景']]
+};
+const state = { page:'cruise', mode:'night', anno:false, sub:{degraded:'off2',inner:'apps'} };
+// 支持 query 深链：?page=cruise&mode=day&anno=1&sub=stale，便于逐帧评审
+(function initFromQuery(){
+  const q = new URLSearchParams(location.search);
+  if(q.get('page') && PAGES[q.get('page')]) state.page = q.get('page');
+  if(q.get('mode')==='day'||q.get('mode')==='night') state.mode = q.get('mode');
+  if(q.get('anno')==='1'||q.get('anno')==='true') state.anno = true;
+  if(q.get('sub')){
+    const p = state.page;
+    if(SUBS[p] && SUBS[p].some(s=>s[0]===q.get('sub'))) state.sub[p]=q.get('sub');
+    else if(SUBS.degraded.some(s=>s[0]===q.get('sub'))) state.sub.degraded=q.get('sub');
+    else if(SUBS.inner.some(s=>s[0]===q.get('sub'))) state.sub.inner=q.get('sub');
+  }
+})();
+const $ = id=>document.getElementById(id);
+
+function renderWall(){
+  const m1 = state.mode==='night'?'var(--mount1)':'var(--mount1)';
+  $('wall').innerHTML = `<div class="glow"></div><svg viewBox="0 0 1280 720" preserveAspectRatio="none">
+    <polygon points="0,520 150,360 290,460 470,310 690,505 690,720 0,720" fill="${m1}"/>
+    <polygon points="760,585 970,410 1180,540 1280,455 1280,720 760,720" fill="var(--mount2)"/>
+    <polygon points="0,600 220,495 420,590 620,470 880,610 1100,500 1280,575 1280,720 0,720" fill="var(--mount2)" opacity=".7"/>
+  </svg>`;
+}
+function render(){
+  $('stage').dataset.mode = state.mode;
+  renderWall();
+  const o = {mode:state.mode, sub:state.sub[state.page]};
+  $('pages').innerHTML = `<div class="page show">${PAGES[state.page](o)}</div>`;
+  // 控制条状态
+  $('tabs').innerHTML = TABS.map(t=>`<button class="tab ${t[0]===state.page?'on':''}" data-p="${t[0]}">${t[1]}</button>`).join('');
+  $('modes').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.mode===state.mode));
+  $('annoBtn').classList.toggle('on',state.anno);
+  $('annoBtn').textContent = '设计标注：' + (state.anno?'开':'关');
+  const subList = SUBS[state.page];
+  $('subtabs').classList.toggle('show',!!subList);
+  $('subtabs').innerHTML = subList ? subList.map(s=>
+    `<button class="subtab ${state.sub[state.page]===s[0]?'on':''}" data-s="${s[0]}">${s[1]}</button>`).join('') : '';
+  // 标注层
+  const a = state.anno ? buildAnnotations(state.page,state.sub[state.page],state.mode) : null;
+  $('annoSvg').style.display = a?'block':'none';
+  $('annoLabels').style.display = a?'block':'none';
+  if(a){ $('annoSvg').innerHTML=a.svg; $('annoLabels').innerHTML=a.labels; }
+}
+function fit(){
+  const pad=48, s=Math.min(1,(window.innerWidth-pad)/1280);
+  $('stage').style.transform = `scale(${s})`;
+  $('stageWrap').style.width = (1280*s)+'px';
+  $('stageWrap').style.height = (720*s)+'px';
+}
+$('tabs').addEventListener('click',e=>{const b=e.target.closest('[data-p]');if(b){state.page=b.dataset.p;render();}});
+$('subtabs').addEventListener('click',e=>{const b=e.target.closest('[data-s]');if(b){state.sub[state.page]=b.dataset.s;render();}});
+$('modes').addEventListener('click',e=>{const b=e.target.closest('[data-mode]');if(b){state.mode=b.dataset.mode;render();}});
+$('annoBtn').addEventListener('click',()=>{state.anno=!state.anno;render();});
+window.addEventListener('resize',fit);
+fit(); render();
+</script>
+</body>
+</html>

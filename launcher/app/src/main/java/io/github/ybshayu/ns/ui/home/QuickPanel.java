@@ -79,7 +79,7 @@ public class QuickPanel extends FrameLayout implements AppRepo.Listener {
         box.setTag("panelBox");
         box.setGravity(Gravity.CENTER);
         box.setPadding(18, 14, 18, 12);
-        box.setBackground(Ui.glass(22f, Palette.card(), Palette.CARD_BD));
+        box.setBackground(Ui.glass(22f, Palette.card(), Palette.cardBd()));
 
         title = Ui.text(c, "快捷应用", 15, Palette.TX, true);
         title.setGravity(Gravity.CENTER);

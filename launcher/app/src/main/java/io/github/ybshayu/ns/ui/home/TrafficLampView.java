@@ -69,7 +69,7 @@ public class TrafficLampView extends View {
         canvas.drawRoundRect(house, 19f, 19f, paint);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(2f);
-        paint.setColor(Palette.CARD_BD);
+        paint.setColor(Palette.cardBd());
         canvas.drawRoundRect(house, 19f, 19f, paint);
         paint.setStyle(Paint.Style.FILL);
 

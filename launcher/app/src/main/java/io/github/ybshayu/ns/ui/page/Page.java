@@ -150,7 +150,7 @@ public abstract class Page extends FrameLayout {
     protected FrameLayout panel(Context c) {
         FrameLayout f = Ui.frame(c);
         f.setTag(Ui.TAG_CARD);
-        f.setBackground(Ui.glass(20f, Palette.card(), Palette.CARD_BD));
+        f.setBackground(Ui.glass(20f, Palette.card(), Palette.cardBd()));
         f.setPadding(20, 18, 20, 18);
         return f;
     }

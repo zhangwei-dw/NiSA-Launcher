@@ -191,6 +191,11 @@ public final class UsbMusicClient {
             d.writeInt(1);          // boolean true
             svc.transact(T_PLAY, d, r, 0);
             r.readException();
+            /* 乐观置播放态：USB 的 playing 由进度推算，若等 onTrackProgress 才翻转，
+             * 点下播放后按钮要等 ~1 秒才变，且 arbTick 会先拉到旧值把按钮打回。
+             * 这里先乐观标记，进度回调到达后自然校正；刷新 lastPosChangeAt 避免 tick 误判 stall。 */
+            playing = true;
+            lastPosChangeAt = SystemClock.elapsedRealtime();
         } catch (Throwable t) {
             Log.w(TAG, "play failed: " + t);
         } finally {
@@ -205,6 +210,7 @@ public final class UsbMusicClient {
         Parcel d = begin(DESC);
         try {
             svc.transact(T_PAUSE, d, null, 0);
+            playing = false;        // 乐观置暂停态，按钮立即响应，进度停住后回调保持
         } catch (Throwable t) {
             Log.w(TAG, "pause failed: " + t);
         } finally {

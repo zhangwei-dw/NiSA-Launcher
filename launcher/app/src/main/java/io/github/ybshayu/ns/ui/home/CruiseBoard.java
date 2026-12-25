@@ -20,21 +20,28 @@ import io.github.ybshayu.ns.data.DataHub;
 import io.github.ybshayu.ns.data.TrafficSignal;
 import io.github.ybshayu.ns.preview.TrafficReplay;
 import io.github.ybshayu.ns.ui.IconAssets;
+import io.github.ybshayu.ns.ui.Tokens;
 
 /**
- * v2.9.19：第二屏幕（信息页）——「巡航信息板」。
+ * 信息页（第二屏）——「巡航信息板」，Phase 1/2 重构版。
  *
- * <p>按用户给的参考图重做的整屏自定义 View：左上三方向红绿灯胶囊、
- * 右上导航/巡航数据卡、左中车道与车速/电子眼、左下天气快捷入口、
- * 右下音乐卡，压在深蓝紫玻璃拟态底图上。
+ * <p>「左驾驶 / 右座舱」单一信息源：任一驾驶数据只出现一次，消除旧版
+ * 4 chips + laneRow + camTip 与左栏的车速/限速/电子眼/车道/红灯重复。
+ * <ul>
+ *   <li>左栏驾驶安全区（Tier A 恒暗）：① 主导航指令 ② 三方向灯胶囊
+ *       ③ 车道条 ④ 车速·限速·电子眼；
+ *   <li>右栏座舱服务区：⑤ 天气+快捷入口 ⑥ 音乐卡。
+ * </ul>
+ *
+ * <p>配色全部走 {@link Tokens}（昼夜 + 10 槽用户自定义），替换旧版硬编码
+ * 紫蓝渐变与 #5AB6FF。斜体仅车速与倒计时；描边仅 1 / 1.5px；卡片无外投影。
  *
  * <p><b>数据来源</b>：全部读 {@link DataHub}，不直接接收广播。三枚胶囊优先读
- * 巡航补丁 lightsData 恢复的 {@link DataHub#trafficSignals()}，
- * 其次是内置回放 {@link TrafficReplay}，最后是原生 60073 扁平单灯。
+ * 巡航补丁 lightsData 恢复的 {@link DataHub#trafficSignals()}，其次是内置回放
+ * {@link TrafficReplay}，最后是原生 60073 扁平单灯（中间槽「当前信号」，不拼造三方向）。
  *
- * <p><b>性能</b>：单个 View、一次 onDraw 画完整屏（不叠加多层 ViewGroup、
- * 不每秒 measure/layout）；{@link #update(DataHub)} 用一份状态串做去重，
- * 内容没变不 invalidate；渐变/箭头 Drawable 全部缓存复用。
+ * <p><b>性能</b>：单个 View、一次 onDraw 画完整屏；{@link #update(DataHub)} 用状态串
+ * 去重，内容没变不 invalidate；渐变/箭头 Drawable 缓存复用。
  */
 public class CruiseBoard extends View {
 
@@ -46,34 +53,25 @@ public class CruiseBoard extends View {
         void onMusicToggle();
     }
 
-    /* ---------- 设计空间 1280×720（顶栏 60，底部留 26） ---------- */
+    /* ---------- 设计空间 1280×720（8px 栅格；顶栏 60，底部 24） ---------- */
     private static final float DW = 1280f, DH = 720f;
-    private static final float LX = 20f, LW = 540f;
-    private static final float RX = 572f, RW = 688f;
-    private static final float CAP_Y = 68f, CAP_H = 92f;
-    private static final float LANE_Y = 170f, LANE_H = 92f;
-    private static final float SPEED_Y = 272f, SPEED_H = 228f;
-    private static final float WEA_Y = 510f, WEA_H = 184f;
-    private static final float NAV_Y = 68f, NAV_H = 218f;
-    private static final float MUS_Y = 296f, MUS_H = 398f;
-    private static final float CAP_GAP = 10f;
-    private static final float CAP_W = (LW - CAP_GAP * 2f) / 3f;
-    private static final float R = 18f;
+    private static final float LX = 24f, LW = 660f;
+    private static final float RX = 700f, RW = 556f;
+    private static final float GAP = 16f;
 
-    /* ---------- 配色 ---------- */
-    private static final int BG_TOP = 0xFF141A31;
-    private static final int BG_BOTTOM = 0xFF3B2340;
-    private static final int GLASS = 0x5C28305A;
-    private static final int GLASS_DARK = 0xE20C2230;
-    private static final int GLASS_BD = 0x33FFFFFF;
-    private static final int CHIP = 0xB01C2238;
-    private static final int CHIP_BD = 0x2AFFFFFF;
-    private static final int TX = 0xFFF2F5F9;
-    private static final int TX2 = 0xFFAEB9CE;
-    private static final int TX3 = 0xFF7C8AA6;
-    private static final int BLUE = 0xFF5AB6FF;
-    private static final int RED_HI = 0xFFFF6A4A, RED_LO = 0xFFD63026;
-    private static final int GRN_HI = 0xFF49DD8D, GRN_LO = 0xFF12A15A;
+    /* 左栏驾驶安全区 ①~④ */
+    private static final float NAV_Y = 76f, NAV_H = 192f;
+    private static final float CAP_Y = 284f, CAP_H = 88f;
+    private static final float LANE_Y = 388f, LANE_H = 96f;
+    private static final float SPEED_Y = 500f, SPEED_H = 196f;
+    /* 右栏座舱服务区 ⑤⑥ */
+    private static final float WEA_Y = 76f, WEA_H = 196f;
+    private static final float MUS_Y = 288f, MUS_H = 408f;
+
+    private static final float CAP_GAP = 12f;
+    private static final float CAP_W = (LW - CAP_GAP * 2f) / 3f;
+    private static final float R = Tokens.R_CARD;      // 22
+    private static final float R_SUB = Tokens.R_SUB;   // 18
 
     private static final Typeface BOLD = Typeface.create(Typeface.DEFAULT, Typeface.BOLD);
     private static final Typeface ITALIC = Typeface.create(Typeface.DEFAULT, Typeface.BOLD_ITALIC);
@@ -85,19 +83,23 @@ public class CruiseBoard extends View {
     /** 车道箭头 Drawable 缓存（最多 8 条），按 backIcon 复用。 */
     private final Drawable[] laneDraw = new Drawable[8];
     private final int[] laneIcon = new int[8];
+    private int heroIcon = -100;
+    private Drawable heroDraw;
 
     private Listener listener;
     private boolean navInfoEnabled = true;
     private LinearGradient backdrop;
-    private int backdropW = -1, backdropH = -1;
+    private int backdropW = -1, backdropH = -1, backdropNight = -1;
 
     /* ---------- 由 update() 灌入的显示快照 ---------- */
     private TrafficSignal[] sigs = TrafficSignal.EMPTY;
     private DataHub.Lane[] lanes = new DataHub.Lane[0];
     private int navDir = TrafficSignal.UNKNOWN;
-    private int speed = -1, limit = -1, junctionDis = -1, redSec = -1;
+    private int hero = -1;
+    private int speed = -1, limit = -1, junctionDis = -1;
+    private int routeRemainDis = -1, routeRemainTime = -1;
     private int cameraDist = -1, cameraType = -1;
-    private String road = "", navState = "", cruiseSub = "", laneAdvice = "";
+    private String road = "", navState = "", laneAdvice = "";
     private String weaTemp = "", weaText = "", weaSub = "", weaCity = "";
     private String mTitle = "", mArtist = "", mLyric = "", mPos = "", mDur = "";
     private float mProgress;
@@ -115,7 +117,7 @@ public class CruiseBoard extends View {
         listener = l;
     }
 
-    /** 设置页「信息页显示导航信息」开关。关掉时只留天气/音乐两块。 */
+    /** 设置页「信息页显示驾驶信息」开关。关掉时只留天气/音乐两块。 */
     public void setNavInfoEnabled(boolean on) {
         if (navInfoEnabled == on) return;
         navInfoEnabled = on;
@@ -170,8 +172,9 @@ public class CruiseBoard extends View {
             }
         }
         if (chosen.length() > 0) advice = "请走第 " + chosen + " 车道";
-        sb.append(dir).append('|').append(spd).append('|').append(lim).append('|')
-                .append(jd).append('|').append(rd).append('|')
+        sb.append(dir).append('|').append(icon).append('|').append(spd).append('|').append(lim)
+                .append('|').append(jd).append('|').append(g.routeRemainDis)
+                .append('|').append(g.routeRemainTime).append('|').append(rd).append('|')
                 .append(g.cameraDist).append('|').append(g.cameraType).append('|')
                 .append(roadName).append('|').append(state).append('|').append(advice).append('|');
         for (int i = 0; i < ls.length && i < 8; i++) {
@@ -194,7 +197,8 @@ public class CruiseBoard extends View {
                 .append(m == null ? "" : m.lyricLine).append('|')
                 .append(pos).append('|').append(dur).append('|')
                 .append(m == null ? 0 : System.identityHashCode(m.cover)).append('|')
-                .append(m != null && m.playing).append('|').append(navInfoEnabled);
+                .append(m != null && m.playing).append('|').append(navInfoEnabled)
+                .append('|').append(Tokens.night() ? 1 : 0);
 
         String stateStr = sb.toString();
         if (stateStr.equals(lastState)) return;
@@ -203,15 +207,16 @@ public class CruiseBoard extends View {
         sigs = pack;
         lanes = ls;
         navDir = dir;
+        hero = icon;
         speed = spd;
         limit = lim;
         junctionDis = jd;
-        redSec = rd;
+        routeRemainDis = g.routeRemainDis;
+        routeRemainTime = g.routeRemainTime;
         cameraDist = g.cameraDist;
         cameraType = g.cameraType;
         road = roadName;
         navState = state;
-        cruiseSub = "巡航数据来自内置导航包 · 高德 9.1.87 精简版";
         laneAdvice = advice;
         if (wOk) {
             weaTemp = w.temp + "°";
@@ -277,6 +282,11 @@ public class CruiseBoard extends View {
         return m >= 1000 ? String.format(Locale.US, "%.1fkm", m / 1000.0) : m + "m";
     }
 
+    private static String fmtKm(int m) {
+        if (m <= 0) return "—";
+        return String.format(Locale.US, "%.1f", m / 1000.0);
+    }
+
     /* ==================================================================== 绘制 */
 
     @Override
@@ -285,14 +295,17 @@ public class CruiseBoard extends View {
         float w = getWidth(), h = getHeight();
         if (w <= 0 || h <= 0) return;
         canvas.save();
-        canvas.scale(w / DW, h / DH);
+        float sx = w / DW, sy = h / DH;
+        canvas.scale(sx, sy);
         drawBackdrop(canvas);
-        /* 设置页关掉「信息页显示导航信息」时只留天气/音乐两块。 */
+        /* 设置页关掉「信息页显示驾驶信息」时只留天气/音乐两块。 */
         if (navInfoEnabled) {
+            drawPrimaryNavCard(canvas);
             drawCapsules(canvas);
             drawLanePanel(canvas);
             drawSpeedPanel(canvas);
-            drawNavCard(canvas);
+        } else {
+            /* 开关关闭后驾驶区不跳转，留一块安静的座舱扩展背景，避免音乐卡悬空。 */
         }
         drawWeatherCard(canvas);
         drawMusicCard(canvas);
@@ -300,11 +313,14 @@ public class CruiseBoard extends View {
     }
 
     private void drawBackdrop(Canvas c) {
-        if (backdrop == null || backdropW != getWidth() || backdropH != getHeight()) {
+        boolean n = Tokens.night();
+        if (backdrop == null || backdropW != getWidth() || backdropH != getHeight()
+                || backdropNight != (n ? 1 : 0)) {
             backdropW = getWidth();
             backdropH = getHeight();
+            backdropNight = n ? 1 : 0;
             backdrop = new LinearGradient(0, 0, DW * 0.35f, DH,
-                    BG_TOP, BG_BOTTOM, Shader.TileMode.CLAMP);
+                    Tokens.bgTop(), Tokens.bgBottom(), Shader.TileMode.CLAMP);
         }
         p.setStyle(Paint.Style.FILL);
         p.setShader(backdrop);
@@ -312,13 +328,13 @@ public class CruiseBoard extends View {
         c.drawRect(box, p);
         p.setShader(null);
         /* 远山剪影：只在玻璃卡下面透出来，两笔多边形，零额外位图。 */
-        p.setColor(0x332B3F72);
+        p.setColor(Tokens.silhouette1());
         glyph.reset();
         glyph.moveTo(0, 470); glyph.lineTo(160, 330); glyph.lineTo(300, 430);
         glyph.lineTo(470, 300); glyph.lineTo(680, 470); glyph.lineTo(680, DH);
         glyph.lineTo(0, DH); glyph.close();
         c.drawPath(glyph, p);
-        p.setColor(0x261B2852);
+        p.setColor(Tokens.silhouette2());
         glyph.reset();
         glyph.moveTo(760, 560); glyph.lineTo(980, 400); glyph.lineTo(1180, 530);
         glyph.lineTo(DW, 450); glyph.lineTo(DW, DH); glyph.lineTo(760, DH);
@@ -326,44 +342,91 @@ public class CruiseBoard extends View {
         c.drawPath(glyph, p);
     }
 
-    /** 三枚胶囊：读巡航补丁灯组；没有数据的方向用暗底占位，版式不跳。 */
+    /** ① 主导航指令卡：96 转向箭头 + 40 距离 + 24 路名 + 18 剩余/ETA。 */
+    private void drawPrimaryNavCard(Canvas c) {
+        glass(c, LX, NAV_Y, LW, NAV_H, Tokens.surfaceGlass(), R);
+        float size = 96f;
+        if (hero != heroIcon) {
+            heroIcon = hero;
+            int res = IconAssets.hero(hero);
+            heroDraw = res == 0 ? null : getResources().getDrawable(res).mutate();
+        }
+        Drawable d = heroDraw;
+        if (d != null) {
+            d.setColorFilter(Tokens.tx(), PorterDuff.Mode.SRC_IN);
+            d.setBounds((int) (LX + 20f), (int) (NAV_Y + 48f),
+                    (int) (LX + 20f + size), (int) (NAV_Y + 48f + size));
+            d.draw(c);
+        } else {
+            drawArrow(c, navDir == TrafficSignal.UNKNOWN ? TrafficSignal.STRAIGHT : navDir,
+                    LX + 20f + size / 2f, NAV_Y + 48f + size / 2f, 72f, Tokens.tx());
+        }
+        String dist = junctionDis > 0 ? junctionDis + " 米后" : "导航就绪";
+        drawText(c, dist, LX + 140f, NAV_Y + 46f, Tokens.T_NAV,
+                junctionDis > 0 && junctionDis < 200 ? Tokens.accText() : Tokens.tx(),
+                BOLD, Paint.Align.LEFT, LW - 160f);
+        drawText(c, road, LX + 140f, NAV_Y + 102f, Tokens.T_HEAD, Tokens.tx(),
+                BOLD, Paint.Align.LEFT, LW - 160f);
+        String eta = "";
+        if (routeRemainDis > 0) {
+            eta = "剩余 " + fmtKm(routeRemainDis) + " 公里";
+            if (routeRemainTime > 0) {
+                eta += " · 预计 " + Math.max(1, Math.round(routeRemainTime / 60f)) + " 分钟";
+            }
+        } else {
+            eta = navState;
+        }
+        drawText(c, eta, LX + 140f, NAV_Y + 152f, Tokens.T_LABEL, Tokens.tx2(),
+                null, Paint.Align.LEFT, LW - 160f);
+    }
+
+    /** ② 三方向灯胶囊：3 等分 gap12、全圆、56 数字 + 14 标签 + 20 箭头。 */
     private void drawCapsules(Canvas c) {
         int[] directions = {TrafficSignal.LEFT, TrafficSignal.STRAIGHT, TrafficSignal.RIGHT};
         String[] labels = {"左转", "直行", "右转"};
         for (int i = 0; i < 3; i++) {
             float x = LX + i * (CAP_W + CAP_GAP);
             TrafficSignal s = findSignal(directions[i]);
+            /* 非补丁高德只给单组 trafficLightStatus（direction=UNKNOWN）：
+             * 落在中间槽显示「当前信号」，左右槽保持灰底占位，不拼造三方向。 */
+            boolean unknownOnly = false;
+            if (s == null && i == 1) {
+                s = findUnknownSignal();
+                unknownOnly = s != null;
+            }
             boolean active = s != null;
-            int hi = active ? (s.status == 1 ? RED_HI : GRN_HI) : 0xFF39415E;
-            int lo = active ? (s.status == 1 ? RED_LO : GRN_LO) : 0xFF282E48;
+            int hi = active ? (s.status == 1 ? Tokens.lampRedHi() : Tokens.lampGrnHi())
+                    : Tokens.lampDimHi();
+            int lo = active ? (s.status == 1 ? Tokens.lampRedLo() : Tokens.lampGrnLo())
+                    : Tokens.lampDimLo();
             box.set(x, CAP_Y, x + CAP_W, CAP_Y + CAP_H);
             p.setStyle(Paint.Style.FILL);
             p.setShader(new LinearGradient(x, CAP_Y, x, CAP_Y + CAP_H,
                     hi, lo, Shader.TileMode.CLAMP));
             c.drawRoundRect(box, CAP_H / 2f, CAP_H / 2f, p);
             p.setShader(null);
+            boolean emphasized = active && navDir != TrafficSignal.UNKNOWN
+                    && s.emphasized(navDir);
             p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(2f);
-            p.setColor(active ? 0x66FFFFFF : 0x22FFFFFF);
+            p.setStrokeWidth(emphasized ? 1.5f : 1f);
+            p.setColor(emphasized ? Tokens.NAV_ACC : Tokens.stroke());
             c.drawRoundRect(box, CAP_H / 2f, CAP_H / 2f, p);
             p.setStyle(Paint.Style.FILL);
 
             String num = active && s.seconds > 0 ? String.valueOf(s.seconds) : "—";
-            boolean emphasized = active && navDir != TrafficSignal.UNKNOWN
-                    && s.emphasized(navDir);
-            drawText(c, num, x + 18f, CAP_Y + CAP_H * 0.46f, 56f, TX, ITALIC,
-                    Paint.Align.LEFT, CAP_W * 0.52f);
-            drawText(c, labels[i], x + CAP_W * 0.56f, CAP_Y + CAP_H * 0.68f,
-                    22f, 0xE6FFFFFF, BOLD, Paint.Align.LEFT, CAP_W * 0.36f);
-            drawArrow(c, directions[i], x + CAP_W * 0.79f, CAP_Y + 24f, 20f,
-                    emphasized ? 0xFFFFFFFF : 0xCCFFFFFF);
-            if (emphasized) {
-                /* 本次导航方向的细高亮描边，和低亮占位区分开。 */
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(3f);
-                p.setColor(BLUE);
-                c.drawRoundRect(box, CAP_H / 2f, CAP_H / 2f, p);
-                p.setStyle(Paint.Style.FILL);
+            drawText(c, num, x + 18f, CAP_Y + CAP_H * 0.46f, Tokens.T_HERO, 0xFFFFFFFF,
+                    ITALIC, Paint.Align.LEFT, CAP_W * 0.52f);
+            if (active) {
+                drawText(c, unknownOnly ? "当前信号" : labels[i],
+                        x + CAP_W * 0.56f, CAP_Y + CAP_H * 0.68f,
+                        Tokens.T_CAPTION, 0xE6FFFFFF, BOLD, Paint.Align.LEFT, CAP_W * 0.36f);
+                if (!unknownOnly) {
+                    drawArrow(c, directions[i], x + CAP_W * 0.79f, CAP_Y + 24f, 20f,
+                            emphasized ? 0xFFFFFFFF : 0xCCFFFFFF);
+                }
+            } else {
+                drawText(c, "—", x + CAP_W * 0.78f, CAP_Y + CAP_H * 0.5f,
+                        Tokens.T_HEAD, 0x66C9D3E4, null, Paint.Align.CENTER, 40f);
             }
         }
     }
@@ -373,18 +436,28 @@ public class CruiseBoard extends View {
         return null;
     }
 
-    /** 左上第二块：车道箭头（复用项目内置 land_* 位图）。 */
+    private TrafficSignal findUnknownSignal() {
+        for (TrafficSignal s : sigs) {
+            if (s != null && s.direction == TrafficSignal.UNKNOWN) return s;
+        }
+        return null;
+    }
+
+    /** ③ 车道条：8 格内箭头 + 底部推荐车道提示。 */
     private void drawLanePanel(Canvas c) {
-        glass(c, LX, LANE_Y, LW, LANE_H, GLASS, R);
+        glass(c, LX, LANE_Y, LW, LANE_H, Tokens.surfaceGlass(), R_SUB);
         int n = Math.min(lanes.length, 8);
         if (n == 0) {
-            drawText(c, "车道信息 · 等待巡航数据", LX + LW / 2f, LANE_Y + LANE_H / 2f,
-                    22f, TX3, BOLD, Paint.Align.CENTER, LW - 40f);
+            drawText(c, "车道信息 · 等待巡航数据", LX + LW / 2f,
+                    LANE_Y + LANE_H * 0.42f, Tokens.T_BODY, Tokens.tx3(),
+                    BOLD, Paint.Align.CENTER, LW - 40f);
             return;
         }
         float cell = Math.min(72f, (LW - 32f) / n);
         float size = Math.min(56f, cell * 0.82f);
         float left = LX + (LW - cell * n) / 2f;
+        int normal = Tokens.laneColor();
+        int adv = Tokens.laneAdvColor();
         for (int i = 0; i < n; i++) {
             DataHub.Lane l = lanes[i];
             int id = l == null ? -1 : l.backIcon;
@@ -395,30 +468,42 @@ public class CruiseBoard extends View {
             }
             Drawable d = laneDraw[i];
             float cx = left + cell * (i + 0.5f);
+            boolean advised = l != null && l.advised;
+            int tint = advised ? adv : normal;
             if (d != null) {
-                d.setColorFilter(l != null && l.advised ? BLUE : 0xB8C4D8,
-                        PorterDuff.Mode.SRC_IN);
-                d.setBounds((int) (cx - size / 2f), (int) (LANE_Y + 8f),
-                        (int) (cx + size / 2f), (int) (LANE_Y + 8f + size));
+                d.setColorFilter(tint, PorterDuff.Mode.SRC_IN);
+                d.setBounds((int) (cx - size / 2f), (int) (LANE_Y + 4f),
+                        (int) (cx + size / 2f), (int) (LANE_Y + 4f + size));
                 d.draw(c);
-            }
-            if (l != null && l.advised) {
-                box.set(cx - size * 0.34f, LANE_Y + LANE_H - 12f,
-                        cx + size * 0.34f, LANE_Y + LANE_H - 9f);
+            } else {
+                /* 未知编号短横线占位，绝不回落成直行。 */
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(3f);
+                p.setColor(Tokens.tx3());
+                c.drawLine(cx - 10f, LANE_Y + 32f, cx + 10f, LANE_Y + 32f, p);
                 p.setStyle(Paint.Style.FILL);
-                p.setColor(BLUE);
+            }
+            if (advised) {
+                box.set(cx - size * 0.34f, LANE_Y + LANE_H - 10f,
+                        cx + size * 0.34f, LANE_Y + LANE_H - 7f);
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(Tokens.NAV_ACC);
                 c.drawRoundRect(box, 2f, 2f, p);
             }
         }
+        if (laneAdvice.length() > 0) {
+            drawText(c, laneAdvice, LX + LW / 2f, LANE_Y + LANE_H - 12f,
+                    Tokens.T_BODY, Tokens.accText(), BOLD, Paint.Align.CENTER, LW - 40f);
+        }
     }
 
-    /** 左中第三块：大车速 / 限速圆标 / 电子眼红条。 */
+    /** ④ 车速·限速·电子眼：96 车速 + 右上 64 限速圆标（唯一限速）+ 底部 44 红条。 */
     private void drawSpeedPanel(Canvas c) {
-        glass(c, LX, SPEED_Y, LW, SPEED_H, 0x66343A68, R);
+        glass(c, LX, SPEED_Y, LW, SPEED_H, Tokens.surfaceGlassLight(), R);
         c.save();
         c.clipRect(LX, SPEED_Y, LX + LW, SPEED_Y + SPEED_H);
         p.setStyle(Paint.Style.FILL);
-        p.setColor(0x282A3254);
+        p.setColor(Tokens.night() ? 0x282A3254 : 0x1A223340);
         glyph.reset();
         glyph.moveTo(LX, SPEED_Y + SPEED_H);
         glyph.lineTo(LX + 150f, SPEED_Y + 96f);
@@ -433,13 +518,25 @@ public class CruiseBoard extends View {
         c.drawPath(glyph, p);
         c.restore();
 
+        boolean overspeed = limit > 0 && speed > limit;
         String spd = speed > 0 ? String.valueOf(speed) : "0";
-        drawText(c, spd, LX + 70f, SPEED_Y + 96f, 104f, BLUE, ITALIC,
-                Paint.Align.LEFT, 220f);
-        drawText(c, "km/h", LX + 250f, SPEED_Y + 116f, 26f, 0xC9D6E8, BOLD,
-                Paint.Align.LEFT, 110f);
+        drawText(c, spd, LX + 20f, SPEED_Y + 84f, Tokens.T_DISPLAY,
+                overspeed ? Tokens.red() : Tokens.accText(), ITALIC,
+                Paint.Align.LEFT, 230f);
+        drawText(c, "km/h", LX + 250f, SPEED_Y + 104f, Tokens.T_BODY, Tokens.tx2(),
+                BOLD, Paint.Align.LEFT, 110f);
+        if (overspeed) {
+            box.set(LX + 20f, SPEED_Y + 12f, LX + 210f, SPEED_Y + 44f);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(Tokens.night() ? 0xFFC62828 : 0xFFB71C1C);
+            c.drawRoundRect(box, Tokens.R_TAG, Tokens.R_TAG, p);
+            drawText(c, "超速 +" + (speed - limit) + " km/h", box.centerX(),
+                    box.centerY(), Tokens.T_BODY, 0xFFFFFFFF, BOLD,
+                    Paint.Align.CENTER, box.width() - 16f);
+        }
 
-        float cx = LX + LW - 56f, cy = SPEED_Y + 58f, rr = 30f;
+        /* 限速圆标：全屏唯一限速来源 */
+        float cx = LX + LW - 56f, cy = SPEED_Y + 56f, rr = 32f;
         p.setStyle(Paint.Style.FILL);
         p.setColor(0xFFF7F9FC);
         c.drawCircle(cx, cy, rr, p);
@@ -451,204 +548,114 @@ public class CruiseBoard extends View {
         drawText(c, limit > 0 ? String.valueOf(limit) : "—", cx, cy, 34f,
                 0xFF1A1F2B, BOLD, Paint.Align.CENTER, 48f);
 
-        float by = SPEED_Y + SPEED_H - 54f;
-        box.set(LX + 12f, by, LX + LW - 12f, by + 42f);
+        /* 电子眼红条：含 ▲ + 文字 + 距离，条内不写限速 */
+        float by = SPEED_Y + SPEED_H - 60f;
+        box.set(LX + 16f, by, LX + LW - 16f, by + 44f);
         p.setStyle(Paint.Style.FILL);
-        p.setColor(0xFFF04A3C);
-        c.drawRoundRect(box, 21f, 21f, p);
+        p.setColor(Tokens.night() ? 0xFFD63026 : 0xFFC62828);
+        c.drawRoundRect(box, Tokens.R_CHIP, Tokens.R_CHIP, p);
         String eyeKind = cameraType == 1015 ? "前方测速"
                 : cameraType == 1017 ? "前方监控" : "电子眼";
-        drawText(c, "▲  " + eyeKind + " · 限速 " + (limit > 0 ? limit : "--"),
-                LX + 30f, by + 21f, 22f, 0xFFFFFFFF, BOLD, Paint.Align.LEFT, 320f);
         String dist = cameraDist > 0 ? fmtDis(cameraDist) : "—";
-        inner.set(LX + LW - 104f, by + 6f, LX + LW - 20f, by + 36f);
+        drawText(c, "▲  " + eyeKind, LX + 32f, by + 22f, Tokens.T_BODY,
+                0xFFFFFFFF, BOLD, Paint.Align.LEFT, 280f);
+        inner.set(LX + LW - 132f, by + 6f, LX + LW - 28f, by + 38f);
         p.setColor(0x4DFFFFFF);
-        c.drawRoundRect(inner, 15f, 15f, p);
-        drawText(c, dist, inner.centerX(), inner.centerY(), 20f, 0xFFFFFFFF, BOLD,
-                Paint.Align.CENTER, inner.width() - 8f);
+        c.drawRoundRect(inner, Tokens.R_TAG, Tokens.R_TAG, p);
+        drawText(c, dist, inner.centerX(), inner.centerY(),
+                cameraDist > 0 && cameraDist < 100 ? Tokens.T_BODY : Tokens.T_CAPTION,
+                0xFFFFFFFF, BOLD, Paint.Align.CENTER, inner.width() - 8f);
     }
 
-    /** 左下：天气 + 搜索/回家/公司三个快捷按钮。 */
+    /** ⑤ 右栏天气 + 搜索/回家/公司三个快捷按钮。 */
     private void drawWeatherCard(Canvas c) {
-        glass(c, LX, WEA_Y, LW, WEA_H, 0x702A2947, R);
-        if (weaText.contains("晴")) drawSun(c, LX + 46f, WEA_Y + 46f, 0.85f);
-        else drawCloud(c, LX + 46f, WEA_Y + 52f, 0.85f);
-        drawText(c, weaTemp, LX + 92f, WEA_Y + 52f, 54f, TX, BOLD,
-                Paint.Align.LEFT, 140f);
-        drawText(c, weaText, LX + 232f, WEA_Y + 62f, 22f, TX, BOLD,
-                Paint.Align.LEFT, 160f);
-        drawText(c, weaSub, LX + 24f, WEA_Y + 98f, 17f, TX2, null,
-                Paint.Align.LEFT, LW - 48f);
-        float bw = (LW - 48f - 16f * 2f) / 3f;
+        glass(c, RX, WEA_Y, RW, WEA_H, Tokens.surfaceGlass(), R);
+        if (weaText.contains("晴")) drawSun(c, RX + 46f, WEA_Y + 46f, 0.85f);
+        else drawCloud(c, RX + 46f, WEA_Y + 52f, 0.85f);
+        drawText(c, weaTemp, RX + 92f, WEA_Y + 52f, Tokens.T_HERO, Tokens.tx(),
+                BOLD, Paint.Align.LEFT, 150f);
+        drawText(c, weaText, RX + 232f, WEA_Y + 62f, Tokens.T_HEAD, Tokens.tx(),
+                BOLD, Paint.Align.LEFT, 160f);
+        drawText(c, weaSub, RX + 20f, WEA_Y + 100f, Tokens.T_CAPTION, Tokens.tx3(),
+                null, Paint.Align.LEFT, RW - 40f);
+        float gap = 12f;
+        float bw = (RW - 40f - gap * 2f) / 3f;
         String[] labels = {"搜索", "回家", "公司"};
         for (int i = 0; i < 3; i++) {
-            float x = LX + 24f + i * (bw + 16f);
-            box.set(x, WEA_Y + 120f, x + bw, WEA_Y + 162f);
+            float x = RX + 20f + i * (bw + gap);
+            box.set(x, WEA_Y + WEA_H - 16f - 44f, x + bw, WEA_Y + WEA_H - 16f);
             p.setStyle(Paint.Style.FILL);
-            p.setColor(CHIP);
-            c.drawRoundRect(box, 12f, 12f, p);
+            p.setColor(Tokens.chipBg());
+            c.drawRoundRect(box, Tokens.R_CHIP, Tokens.R_CHIP, p);
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(1f);
-            p.setColor(CHIP_BD);
-            c.drawRoundRect(box, 12f, 12f, p);
+            p.setColor(Tokens.chipBd());
+            c.drawRoundRect(box, Tokens.R_CHIP, Tokens.R_CHIP, p);
             p.setStyle(Paint.Style.FILL);
-            drawText(c, labels[i], box.centerX(), box.centerY(), 20f, TX2, BOLD,
-                    Paint.Align.CENTER, bw - 12f);
+            drawText(c, labels[i], box.centerX(), box.centerY(), Tokens.T_BODY,
+                    Tokens.tx2(), BOLD, Paint.Align.CENTER, bw - 12f);
         }
     }
 
-    /** 右上：导航/巡航数据卡。 */
-    private void drawNavCard(Canvas c) {
-        glass(c, RX, NAV_Y, RW, NAV_H, 0x4A1C2440, R);
-        box.set(RX + 16f, NAV_Y + 14f, RX + 66f, NAV_Y + 64f);
-        p.setStyle(Paint.Style.FILL);
-        p.setColor(0xFF123B6B);
-        c.drawRoundRect(box, 14f, 14f, p);
-        glyph.reset();
-        glyph.moveTo(box.centerX(), box.top + 10f);
-        glyph.lineTo(box.left + 12f, box.bottom - 11f);
-        glyph.lineTo(box.centerX(), box.bottom - 16f);
-        glyph.lineTo(box.right - 12f, box.bottom - 11f);
-        glyph.close();
-        p.setColor(BLUE);
-        c.drawPath(glyph, p);
-        drawText(c, road, RX + 80f, NAV_Y + 39f, 38f, TX, BOLD,
-                Paint.Align.LEFT, 360f);
-        drawText(c, navState, RX + RW - 20f, NAV_Y + 39f, 20f, TX2, BOLD,
-                Paint.Align.RIGHT, 220f);
-        drawText(c, cruiseSub, RX + 20f, NAV_Y + 76f, 17f, TX3, null,
-                Paint.Align.LEFT, RW - 40f);
-
-        float cy = NAV_Y + 112f;
-        float gap = 10f;
-        float cw = (RW - 40f - gap * 3f) / 4f;
-        String[] vals = {
-                speed > 0 ? String.valueOf(speed) : "—",
-                limit > 0 ? String.valueOf(limit) : "—",
-                junctionDis > 0 ? String.valueOf(junctionDis) : "—",
-                redSec > 0 ? String.valueOf(redSec) : "—"};
-        String[] units = {"km/h 车速", "限速", "米到路口", "秒 红灯"};
-        for (int i = 0; i < 4; i++) {
-            float x = RX + 20f + i * (cw + gap);
-            box.set(x, cy - 24f, x + cw, cy + 24f);
-            p.setStyle(Paint.Style.FILL);
-            p.setColor(CHIP);
-            c.drawRoundRect(box, 12f, 12f, p);
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(1f);
-            p.setColor(CHIP_BD);
-            c.drawRoundRect(box, 12f, 12f, p);
-            p.setStyle(Paint.Style.FILL);
-            drawText(c, vals[i], x + 14f, cy, 30f, TX, BOLD, Paint.Align.LEFT, cw * 0.42f);
-            drawText(c, units[i], x + cw - 12f, cy + 2f, 17f, TX2, null,
-                    Paint.Align.RIGHT, cw * 0.58f);
-        }
-
-        float ly = NAV_Y + 162f;
-        int n = Math.min(lanes.length, 8);
-        float cell = 44f;
-        for (int i = 0; i < n; i++) {
-            DataHub.Lane l = lanes[i];
-            int id = l == null ? -1 : l.backIcon;
-            if (id != laneIcon[i]) {
-                laneIcon[i] = id;
-                int res = IconAssets.lane(id);
-                laneDraw[i] = res == 0 ? null : getResources().getDrawable(res).mutate();
-            }
-            Drawable d = laneDraw[i];
-            if (d == null) continue;
-            float x = RX + 24f + i * cell;
-            boolean advised = l != null && l.advised;
-            if (advised) {
-                box.set(x + 4f, ly - 20f, x + cell - 4f, ly + 20f);
-                p.setStyle(Paint.Style.FILL);
-                p.setColor(0x332C7FD6);
-                c.drawRoundRect(box, 8f, 8f, p);
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(1.5f);
-                p.setColor(BLUE);
-                c.drawRoundRect(box, 8f, 8f, p);
-                p.setStyle(Paint.Style.FILL);
-            }
-            d.setColorFilter(advised ? BLUE : 0xB8C4D8, PorterDuff.Mode.SRC_IN);
-            d.setBounds((int) (x + 8f), (int) (ly - 16f), (int) (x + cell - 8f), (int) (ly + 16f));
-            d.draw(c);
-        }
-        if (laneAdvice.length() > 0) {
-            drawText(c, laneAdvice, RX + RW - 20f, ly, 19f, TX, BOLD,
-                    Paint.Align.RIGHT, 220f);
-        }
-        String camTip = "电子眼 " + (cameraDist > 0 ? cameraDist + " 米" : "—")
-                + " · 限速 " + (limit > 0 ? limit : "--");
-        float tw = Math.min(300f, 150f + camTip.length() * 4f);
-        box.set(RX + 24f, NAV_Y + 184f, RX + 24f + tw, NAV_Y + 212f);
-        p.setStyle(Paint.Style.FILL);
-        p.setColor(0x33E5483F);
-        c.drawRoundRect(box, 10f, 10f, p);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(1f);
-        p.setColor(0x66FF6B5F);
-        c.drawRoundRect(box, 10f, 10f, p);
-        p.setStyle(Paint.Style.FILL);
-        drawText(c, camTip, box.left + 12f, box.centerY(), 17f, 0xFFFFB4AC, BOLD,
-                Paint.Align.LEFT, box.width() - 20f);
-    }
-
-    /** 右下：音乐卡（封面 / 歌名 / 歌手专辑 / 歌词 / 进度）。 */
+    /** ⑥ 音乐卡（封面 / 歌名 / 歌手专辑 / 歌词 / 进度）。空态不硬编码假歌词。 */
     private void drawMusicCard(Canvas c) {
-        glass(c, RX, MUS_Y, RW, MUS_H, GLASS_DARK, R);
-        float coverX = RX + 30f, coverY = MUS_Y + 30f;
-        float coverW = 250f, coverH = 250f;
+        glass(c, RX, MUS_Y, RW, MUS_H, Tokens.surfaceGlass(), R);
+        float coverX = RX + 20f, coverY = MUS_Y + 20f;
+        float coverW = 220f, coverH = 220f;
         box.set(coverX, coverY, coverX + coverW, coverY + coverH);
         p.setStyle(Paint.Style.FILL);
         if (mCover != null && !mCover.isRecycled()) {
             c.drawBitmap(mCover, null, box, p);
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(1f);
-            p.setColor(0x22FFFFFF);
-            c.drawRoundRect(box, 16f, 16f, p);
+            p.setColor(Tokens.stroke());
+            c.drawRoundRect(box, Tokens.R_SUB, Tokens.R_SUB, p);
             p.setStyle(Paint.Style.FILL);
         } else {
             p.setColor(0xFF123442);
-            c.drawRoundRect(box, 16f, 16f, p);
+            c.drawRoundRect(box, Tokens.R_SUB, Tokens.R_SUB, p);
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(1.5f);
             p.setColor(0x1A7FD8EE);
             for (int i = 1; i <= 7; i++) {
-                c.drawCircle(box.centerX(), box.centerY(), i * 17f, p);
+                c.drawCircle(box.centerX(), box.centerY(), i * 15f, p);
             }
             p.setStyle(Paint.Style.FILL);
-            drawNote(c, box.centerX(), box.centerY() + 6f, 1.9f, 0xFF9FD0FF);
+            drawNote(c, box.centerX(), box.centerY() + 6f, 1.7f, Tokens.lyric());
         }
 
-        float tx = RX + 316f;
-        drawText(c, mTitle.length() > 0 ? mTitle : "未在播放", tx, MUS_Y + 58f,
-                40f, TX, BOLD, Paint.Align.LEFT, RW - 340f);
-        drawText(c, mArtist.length() > 0 ? mArtist : "—", tx, MUS_Y + 96f,
-                21f, TX2, null, Paint.Align.LEFT, RW - 340f);
-        drawText(c, mLyric.length() > 0 ? mLyric : "为你弹奏萧邦的夜曲",
-                tx, MUS_Y + 194f, 22f, 0xFF9FD0FF, BOLD,
-                Paint.Align.LEFT, RW - 340f);
+        float tx = RX + 260f;
+        float tw = RW - 280f;
+        if (mTitle.length() > 0) {
+            drawText(c, mPlaying ? "▶ 播放中" : "⏸ 已暂停", RX + RW - 20f, MUS_Y + 42f,
+                    Tokens.T_LABEL, mPlaying ? Tokens.accText() : Tokens.tx3(),
+                    BOLD, Paint.Align.RIGHT, 120f);
+        }
+        drawText(c, mTitle.length() > 0 ? mTitle : "未在播放", tx, MUS_Y + 66f,
+                Tokens.T_TITLE, Tokens.tx(), BOLD, Paint.Align.LEFT, tw);
+        drawText(c, mArtist.length() > 0 ? mArtist : "—", tx, MUS_Y + 112f,
+                Tokens.T_LABEL, Tokens.tx2(), null, Paint.Align.LEFT, tw);
+        drawText(c, mLyric.length() > 0 ? mLyric : "暂无歌词",
+                RX + 20f, MUS_Y + 268f, Tokens.T_HEAD, Tokens.lyric(),
+                BOLD, Paint.Align.LEFT, RW - 40f);
 
-        float barY = MUS_Y + 232f;
-        box.set(tx, barY, RX + RW - 30f, barY + 5f);
+        float barY = MUS_Y + 332f;
+        box.set(RX + 20f, barY, RX + RW - 20f, barY + 5f);
         p.setStyle(Paint.Style.FILL);
-        p.setColor(0x33FFFFFF);
+        p.setColor(Tokens.strokeStrong());
         c.drawRoundRect(box, 3f, 3f, p);
         if (mProgress > 0f) {
             inner.set(box.left, box.top, box.left + box.width() * mProgress, box.bottom);
-            p.setColor(BLUE);
+            p.setColor(Tokens.acc());
             c.drawRoundRect(inner, 3f, 3f, p);
         }
-        drawText(c, mPos, tx, barY + 28f, 18f, TX2, null, Paint.Align.LEFT, 90f);
-        drawText(c, mDur, RX + RW - 30f, barY + 28f, 18f, TX2, null,
-                Paint.Align.RIGHT, 90f);
-        if (mPlaying) {
-            drawText(c, "▶ 播放中", RX + RW - 30f, MUS_Y + 58f, 18f, BLUE, BOLD,
-                    Paint.Align.RIGHT, 120f);
-        }
+        drawText(c, mPos, RX + 20f, barY + 28f, Tokens.T_CAPTION, Tokens.tx2(),
+                null, Paint.Align.LEFT, 90f);
+        drawText(c, mDur, RX + RW - 20f, barY + 28f, Tokens.T_CAPTION, Tokens.tx2(),
+                null, Paint.Align.RIGHT, 90f);
         drawText(c, weaCity.length() > 0 ? weaCity : "NiSA · 巡航信息板",
-                tx, MUS_Y + MUS_H - 34f, 16f, TX3, null, Paint.Align.LEFT, RW - 340f);
+                RX + 20f, MUS_Y + MUS_H - 26f, Tokens.T_CAPTION, Tokens.tx3(),
+                null, Paint.Align.LEFT, RW - 40f);
     }
 
     /* ==================================================================== 基础绘制件 */
@@ -659,13 +666,17 @@ public class CruiseBoard extends View {
         p.setColor(fill);
         c.drawRoundRect(box, radius, radius, p);
         p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(1.5f);
-        p.setColor(GLASS_BD);
+        p.setStrokeWidth(1f);
+        p.setColor(Tokens.stroke());
         c.drawRoundRect(box, radius, radius, p);
         p.setStyle(Paint.Style.FILL);
+        /* 顶部 1px 高光 */
+        inner.set(x + radius * 0.5f, y + 1f, x + w - radius * 0.5f, y + 2f);
+        p.setColor(Tokens.sheen());
+        c.drawRect(inner, p);
     }
 
-    /** 文本按垂直中心绘制，超宽自动缩字号（不引 TextPaint / ellipsize）。 */
+    /** 文本按垂直中心绘制，超宽缩字号但不小于 18px（驾驶区最小 20 的兜底），再超宽截断省略。 */
     private void drawText(Canvas c, String s, float cx, float cy, float size,
                           int color, Typeface face, Paint.Align align, float maxWidth) {
         if (s == null || s.length() == 0 || maxWidth <= 0) return;
@@ -674,7 +685,16 @@ public class CruiseBoard extends View {
         p.setTypeface(face);
         p.setTextSize(size);
         float measured = p.measureText(s);
-        if (measured > maxWidth) p.setTextSize(Math.max(8f, size * maxWidth / measured));
+        if (measured > maxWidth) {
+            float minSize = Math.min(size, Tokens.T_LABEL);
+            float fit = Math.max(minSize, size * maxWidth / measured);
+            p.setTextSize(fit);
+            if (p.measureText(s) > maxWidth) {
+                int end = s.length();
+                while (end > 1 && p.measureText(s.substring(0, end) + "…") > maxWidth) end--;
+                s = s.substring(0, end) + "…";
+            }
+        }
         p.setColor(color);
         p.setTextAlign(align);
         Paint.FontMetrics fm = p.getFontMetrics();
@@ -719,7 +739,7 @@ public class CruiseBoard extends View {
     private void drawCloud(Canvas c, float cx, float cy, float scale) {
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(3.2f * scale);
-        p.setColor(TX);
+        p.setColor(Tokens.tx());
         glyph.reset();
         glyph.addCircle(cx - 12f * scale, cy + 4f * scale, 11f * scale, Path.Direction.CW);
         glyph.addCircle(cx + 2f * scale, cy - 5f * scale, 15f * scale, Path.Direction.CW);
@@ -770,9 +790,10 @@ public class CruiseBoard extends View {
 
     /* ==================================================================== 点击热区 */
 
-    private static final float BTN_Y0 = WEA_Y + 120f;
-    private static final float BTN_Y1 = WEA_Y + 162f;
-    private static final float BTN_W = (LW - 48f - 16f * 2f) / 3f;
+    private static final float WEA_GAP = 12f;
+    private static final float WEA_BTN_W = (RW - 40f - WEA_GAP * 2f) / 3f;
+    private static final float WEA_BTN_Y0 = WEA_Y + WEA_H - 16f - 44f;
+    private static final float WEA_BTN_Y1 = WEA_Y + WEA_H - 16f;
 
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
@@ -782,17 +803,21 @@ public class CruiseBoard extends View {
         float x = ev.getX() * DW / getWidth();
         float y = ev.getY() * DH / getHeight();
         performClick();
-        if (y >= BTN_Y0 && y <= BTN_Y1 && x >= LX + 24f && x <= LX + LW - 24f) {
-            int i = (int) ((x - (LX + 24f)) / (BTN_W + 16f));
+        /* ⑤ 三 chip 热区：不含 gap 死区，防误触邻键 */
+        if (y >= WEA_BTN_Y0 && y <= WEA_BTN_Y1
+                && x >= RX + 20f && x <= RX + RW - 20f) {
+            int i = (int) ((x - (RX + 20f)) / (WEA_BTN_W + WEA_GAP));
             if (i == 0) listener.onSearch();
             else if (i == 1) listener.onGoHome();
             else if (i == 2) listener.onGoCompany();
             return true;
         }
-        if (x >= RX && x <= RX + RW && y >= NAV_Y && y <= NAV_Y + NAV_H && navInfoEnabled) {
+        /* ① 主导航指令卡：点击开高德；②③④ 驾驶数据不可误触 */
+        if (x >= LX && x <= LX + LW && y >= NAV_Y && y <= NAV_Y + NAV_H && navInfoEnabled) {
             listener.onOpenNav();
             return true;
         }
+        /* ⑥ 音乐卡：整卡只做 play/pause */
         if (x >= RX && x <= RX + RW && y >= MUS_Y && y <= MUS_Y + MUS_H) {
             listener.onMusicToggle();
             return true;

@@ -99,10 +99,7 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
         this.prefs = prefs;
         setBackground(new android.graphics.drawable.GradientDrawable(
                 android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                io.github.ybshayu.ns.ui.minim.MinimSkin.night()
-                        ? new int[]{0xFF202A38, 0xFF263140}
-                        : new int[]{0xFFFFFFFF, 0xFFFBFAFA}));
-        MinimSkin.tintCardBg(this);   // v2.8.2 昼间雾灰
+                new int[]{MinimSkin.glassTintTop(), MinimSkin.glassTintBottom()}));
 
         LinearLayout col = Ui.col(c);
         col.setPadding(20, 16, 20, 12);
@@ -118,7 +115,7 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
         clock.setIncludeFontPadding(false);
         clock.setGravity(Gravity.CENTER);   // v1.9.27：该 View 是整行宽，必须自己居中
         timeBlock.addView(clock);
-        date = Ui.text(c, "", 28, MinimSkin.tx(), true);
+        date = Ui.text(c, "", 30, MinimSkin.tx(), true);
         date.setSingleLine(true);
         date.setEllipsize(android.text.TextUtils.TruncateAt.END);
         /* v2.0.0：定位城市和日期同一行，避免在时间块里再加一行把卡片挤爆。 */
@@ -471,7 +468,7 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
             iconWrap.addView(ph, Ui.flGravity(44, 44, Gravity.CENTER));
         }
         box.addView(iconWrap, Ui.lp((int) (50 * sc), (int) (50 * sc)));
-        TextView t = Ui.text(c, e.label, (int) (11 * sc), MinimSkin.tx2(), false);
+        TextView t = Ui.text(c, e.label, (int) (12 * sc), MinimSkin.tx2(), false);
         t.setSingleLine(true);
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         t.setMaxWidth(Math.max(40, tileW - 14));

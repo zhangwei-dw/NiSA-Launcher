@@ -14,6 +14,7 @@ import io.github.ybshayu.ns.ui.IconPaths;
 import io.github.ybshayu.ns.ui.LaneStripView;
 import io.github.ybshayu.ns.ui.Palette;
 import io.github.ybshayu.ns.ui.StrokeTextView;
+import io.github.ybshayu.ns.ui.Tokens;
 import io.github.ybshayu.ns.ui.Ui;
 
 /**
@@ -56,12 +57,15 @@ public class NavZone extends FrameLayout {
     private static final int NAV_H = (int) (204 * S);              // 136
     private static final int LANE_W = (int) (480 * S);             // 320
 
-    private static final int TS_NAV_ACT = (int) (58 * S);          // 38
-    private static final int TS_NAV_DIST = (int) (32 * S);         // 21
-    private static final int TS_INFO = (int) (32 * S);             // 21
-    private static final int TS_LANE_TIP = (int) (32 * S);         // 21
+    /* 字号走 Tokens 9 档阶梯：主指令 40 / 副字·电子眼·车道提示 20。 */
+    private static final int TS_NAV_ACT = (int) Tokens.T_NAV;     // 40
+    private static final int TS_NAV_DIST = (int) Tokens.T_BODY;   // 20
+    private static final int TS_INFO = (int) Tokens.T_BODY;       // 20
+    private static final int TS_LANE_TIP = (int) Tokens.T_BODY;   // 20
 
     private final ImageView navIcon;
+    /** 导航图标玻璃底（换昼夜令牌时要重设背景）。 */
+    private final FrameLayout navIconBox;
     /** v2.4.0：导航条整块（空闲时隐藏）。 */
     private final LinearLayout navStrip;
     /** 导航文字列（v1.0.2 方案 B：白字+深描边，不再挂衬底框）。 */
@@ -94,8 +98,8 @@ public class NavZone extends FrameLayout {
         /* ---- 顶部右：大导航条（x520 y12 1360x204，图标框 128）---- */
         LinearLayout nav = Ui.row(c);
         nav.setGravity(Gravity.CENTER_VERTICAL);
-        FrameLayout navIconBox = Ui.frame(c);
-        navIconBox.setBackground(Ui.glass((int) (34 * S), Palette.card(), Palette.CARD_BD));
+        navIconBox = Ui.frame(c);
+        navIconBox.setBackground(Ui.glass(Tokens.R_CARD, Tokens.surfaceGlass(), Tokens.stroke()));
         navIcon = new ImageView(c);
         navIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         navIcon.setImageResource(IconAssets.hero(9));
@@ -109,16 +113,16 @@ public class NavZone extends FrameLayout {
          * 三个导航 TextView 全部换成 StrokeTextView：白色正文永远不变，
          * 深色锐边轮廓提供任何壁纸上的对比，没有阴影光晕。
          * 副文字不再用 View alpha（会连描边一起淡化），改用 85% 白填充色。 */
-        navAct = strokeText(c, "未在导航", TS_NAV_ACT, true, 0xFFFFFFFF);
+        navAct = strokeText(c, "未在导航", TS_NAV_ACT, true, Tokens.tx());
         navAct.setSingleLine(true);
         navAct.setEllipsize(android.text.TextUtils.TruncateAt.END);
         navTxt.addView(navAct);
-        navDist = strokeText(c, "点击进入导航", TS_NAV_DIST, false, 0xD9F2F5F9);
+        navDist = strokeText(c, "点击进入导航", TS_NAV_DIST, false, Tokens.tx2());
         navDist.setSingleLine(true);
         navDist.setEllipsize(android.text.TextUtils.TruncateAt.END);
         navTxt.addView(navDist, Ui.lpm(LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 0, (int) (8 * S), 0, 0, 0));
-        navRemain = strokeText(c, "", TS_NAV_DIST, false, 0xD9F2F5F9);
+        navRemain = strokeText(c, "", TS_NAV_DIST, false, Tokens.tx2());
         navRemain.setSingleLine(true);
         navRemain.setEllipsize(android.text.TextUtils.TruncateAt.END);
         navRemain.setVisibility(GONE);
@@ -138,8 +142,8 @@ public class NavZone extends FrameLayout {
         navStrip = nav;
 
         /* ---- 第二行：电子眼/巡航信息卡（居中 y216，红边圆角卡）---- */
-        infoCard = Ui.shadowText(c, "", TS_INFO, Palette.TX, true);
-        infoCard.setBackground(Ui.glass((int) (18 * S), 0x59FF3B30, Palette.RED));
+        infoCard = Ui.shadowText(c, "", TS_INFO, Tokens.tx(), true);
+        infoCard.setBackground(Ui.glass(Tokens.R_CHIP, Palette.alpha(Tokens.red(), 0x59), Tokens.red()));
         infoCard.setPadding((int) (30 * S), (int) (12 * S), (int) (30 * S), (int) (12 * S));
         infoCard.setVisibility(GONE);
         addView(infoCard, Ui.flpm(LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -148,7 +152,7 @@ public class NavZone extends FrameLayout {
 
         laneBox = Ui.col(c);
         laneBox.setGravity(Gravity.CENTER_HORIZONTAL);
-        laneBox.setBackground(Ui.glass((int) (20 * S), Palette.card(), Palette.CARD_BD));
+        laneBox.setBackground(Ui.glass(Tokens.R_SUB, Tokens.surfaceGlass(), Tokens.stroke()));
         laneBox.setPadding((int) (24 * S), (int) (14 * S), (int) (24 * S), (int) (16 * S));
         laneBox.setVisibility(GONE);
 
@@ -160,8 +164,8 @@ public class NavZone extends FrameLayout {
         laneBox.addView(tmcBar, Ui.lpm(LinearLayout.LayoutParams.MATCH_PARENT,
                 (int) (44 * S), 0, (int) (10 * S), 0, 0, 0));
 
-        laneTip = Ui.text(c, "", TS_LANE_TIP, Palette.TX, true);
-        laneTip.setAlpha(0.75f);
+        laneTip = Ui.text(c, "", TS_LANE_TIP, Tokens.tx(), true);
+        laneTip.setAlpha(0.9f);
         laneBox.addView(laneTip, Ui.lpm(LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 0, (int) (6 * S), 0, 0, 0));
 
@@ -345,8 +349,31 @@ public class NavZone extends FrameLayout {
 
     public void setTextLight(boolean light) {
         /* v1.0.2 方案 B：白字+深描边在任何壁纸上都成立，不再按壁纸亮度切字色。
-         * 方法保留（HomeActivity/信息页仍在调用），行为变为空操作。 */
+         * 方法保留（HomeActivity/信息页仍在调用），现用作昼夜切令牌的重刷钩子。 */
         textLight = light;
+        applyTokens();
+    }
+
+    private int lastTokenSig;
+
+    /** 昼夜/方案 A 切换后重刷玻璃底与文字色（Tokens 统一来源）；令牌没变不重设背景。 */
+    private void applyTokens() {
+        int sig = Tokens.surfaceGlass() * 31 + Tokens.stroke();
+        sig = sig * 31 + Tokens.tx();
+        sig = sig * 31 + Tokens.tx2();
+        sig = sig * 31 + Tokens.red();
+        sig = sig * 31 + Tokens.laneAdvColor();
+        if (sig == lastTokenSig) return;
+        lastTokenSig = sig;
+        navIconBox.setBackground(Ui.glass(Tokens.R_CARD, Tokens.surfaceGlass(), Tokens.stroke()));
+        laneBox.setBackground(Ui.glass(Tokens.R_SUB, Tokens.surfaceGlass(), Tokens.stroke()));
+        infoCard.setBackground(Ui.glass(Tokens.R_CHIP, Palette.alpha(Tokens.red(), 0x59), Tokens.red()));
+        navAct.setTextColor(Tokens.tx());
+        navDist.setTextColor(Tokens.tx2());
+        navRemain.setTextColor(Tokens.tx2());
+        infoCard.setTextColor(Tokens.tx());
+        laneTip.setTextColor(Tokens.tx());
+        laneRow.setColors(Tokens.laneColor(), Tokens.laneAdvColor(), Tokens.stroke());
     }
 
     /**
@@ -466,7 +493,7 @@ public class NavZone extends FrameLayout {
     }
 
     private int navIconTint() {
-        return io.github.ybshayu.ns.ui.Palette.TX;
+        return Tokens.tx();
     }
 
     private static String fmtDis(int m) {
@@ -479,7 +506,7 @@ public class NavZone extends FrameLayout {
     }
 
     private void updateLanes(DataHub hub) {
-        laneRow.setColors(Palette.laneColor(), Palette.laneAdvColor(), 0x2EFFFFFF);
+        laneRow.setColors(Tokens.laneColor(), Tokens.laneAdvColor(), Tokens.stroke());
         laneRow.setLanes(hub.laneVisible() ? hub.lanes : null);
         laneBox.setVisibility(laneRow.getLaneCount() > 0 ? VISIBLE : GONE);
         String recommendation = laneRow.getRecommendation();

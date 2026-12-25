@@ -98,6 +98,8 @@ public class SettingsPage extends Page {
 
     private Prefs prefs;
     private Listener listener;
+    /** Phase 2 决策 1：导航/巡航中置灰「信息页显示驾驶信息」开关，防误关致驾驶信息黑屏。 */
+    private boolean navDriving;
     /** v2.0.2：设置页“关于/更新记录”浮层。 */
     private View changelogOverlay;
 
@@ -146,9 +148,9 @@ public class SettingsPage extends Page {
          * 三档（优先级最高），再放一个开关就是两处控制同一件事。 */
         c1.addView(rowToggle(c, 0, "导航时压暗壁纸", "导航中降低壁纸亮度"),
                 Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        c1.addView(rowToggle(c, 1, "卡片页显示导航信息", "导航条 · 红绿灯 · 车道 · 路况 · 电子眼"),
+        c1.addView(rowToggle(c, 1, "卡片页显示导航信息", "关闭后卡片页仅剩天气/音乐/应用三卡"),
                 Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        c1.addView(rowToggle(c, 2, "信息页显示导航信息", "仅车道/路况 · 信息页导航悬浮卡已隐藏"),
+        c1.addView(rowToggle(c, 2, "信息页显示驾驶信息", "关闭后只保留天气与音乐，导航/灯组/车道/车速全隐藏"),
                 Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         /* v1.0.2 第 6 项：锁定当前主页。开启后左右滑动不再切换主页；
          * 副文字实时显示当前主页样式，用户仍可从设置里的入口主动更换。 */
@@ -480,6 +482,8 @@ public class SettingsPage extends Page {
 
         switches[which] = toggle(c, false, new OnClickListener() {
             public void onClick(View v) {
+                /* Phase 2 决策 1：导航/巡航中禁止关闭信息页驾驶信息。 */
+                if (which == 2 && navDriving) return;
                 boolean on = !toggleOn(v);
                 setToggleState(v, on);
                 apply(which, on);
@@ -1283,6 +1287,18 @@ public class SettingsPage extends Page {
 
     public void setListener(Listener l) {
         listener = l;
+    }
+
+    /** 由 HomeActivity.refresh() 调用；导航/巡航中强制打开并置灰开关 2。 */
+    public void setNavActive(boolean driving) {
+        if (navDriving == driving) return;
+        navDriving = driving;
+        if (switches[2] != null) {
+            switches[2].setEnabled(!driving);
+            switches[2].setAlpha(driving ? 0.45f : 1f);
+            if (driving) setToggleState(switches[2], true);
+            else if (prefs != null) setToggleState(switches[2], prefs.getNavInfoOn(1));
+        }
     }
 
     public void bind(Prefs p) {

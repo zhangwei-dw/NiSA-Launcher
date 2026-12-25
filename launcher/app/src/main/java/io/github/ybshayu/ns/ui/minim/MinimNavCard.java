@@ -28,7 +28,7 @@ import io.github.ybshayu.ns.ui.home.TrafficSignalStrip;
  *   车道      land_N（mm_land_N，40×55，昼夜取图相反）+ 1dp 分隔线
  *   大数字车速 80px（空闲/巡航）
  * 红绿灯    theme_tl_r / theme_tl_g（50×50）
- * 电子眼    theme_widget_nav_camera_speed 限速圆牌 + 车速/剩余距离
+ * 电子眼    theme_widget_nav_camera_speed 限速圆牌 + 车速/距电子眼
  * cj 信息条 theme_minim_item_nav_bottom_bg 胶囊 + nav_jy 路况 + nav_exit 退出
  * 快捷行    nav_amap / nav_jia / nav_gongsi（45×45）
  * 路况条    6dp 色段
@@ -87,9 +87,7 @@ public class MinimNavCard extends RoundedCard {
         android.graphics.drawable.GradientDrawable bg =
                 new android.graphics.drawable.GradientDrawable(
                         android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                        MinimSkin.night()
-                                ? new int[]{0xFF2A3C59, 0xFF283245}
-                                : new int[]{0xFFD2DDEF, 0xFFF4F6F8});
+                        new int[]{MinimSkin.glassTintTop(), MinimSkin.glassTintBottom()});
         bg.setCornerRadius(0f);
         setBackground(bg);
 
@@ -104,17 +102,7 @@ public class MinimNavCard extends RoundedCard {
 
         /* ---- 顶部卡（theme_minim_item_nav_top_bg，圆角 18） ---- */
         topCard = Ui.col(c);
-        topCard.setBackground(new android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                MinimSkin.night()
-                        ? new int[]{0x2624303F, 0x2624303F}
-                        : new int[]{0xCCD8DFE6, 0xCCD8DFE6}));
-        java.lang.reflect.Method m2 = null;
-        try {
-            android.graphics.drawable.GradientDrawable gd = (android.graphics.drawable.GradientDrawable) topCard.getBackground();
-            gd.setCornerRadius(s(18));
-        } catch (Throwable ignored) {
-        }
+        topCard.setBackground(Ui.glass(s(18), MinimSkin.panelFill(), MinimSkin.panelBrd()));
 
         nvMain = Ui.row(c);
         nvMain.setGravity(Gravity.CENTER_VERTICAL);
@@ -129,7 +117,7 @@ public class MinimNavCard extends RoundedCard {
         dist = Ui.text(c, "", 34, MinimSkin.tx(), true);
         dist.setSingleLine(true);
         dist.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        roadName = Ui.text(c, "", 15, MinimSkin.tx2(), false);
+        roadName = Ui.text(c, "", 18, MinimSkin.tx2(), false);
         roadName.setSingleLine(true);
         roadName.setEllipsize(android.text.TextUtils.TruncateAt.END);
         textsCol.addView(dist);
@@ -152,7 +140,7 @@ public class MinimNavCard extends RoundedCard {
         laneRow.setIconSize(50f, 1f);
         laneRow.setVisibility(GONE);
         topCard.addView(laneRow, Ui.lp(LayoutParams.MATCH_PARENT, 58));
-        laneTip = Ui.text(c, "", 16, MinimSkin.acc(), true);
+        laneTip = Ui.text(c, "", 18, MinimSkin.acc(), true);
         laneTip.setGravity(Gravity.CENTER);
         laneTip.setSingleLine(true);
         laneTip.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -166,7 +154,7 @@ public class MinimNavCard extends RoundedCard {
         hldRow.setVisibility(GONE);
         col.addView(hldRow, Ui.lpm(LayoutParams.MATCH_PARENT, 58, 0, 24, 14, 24, 0));
 
-        /* ---- 电子眼面板（v1.9.25：横向大号，当前车速/剩余距离一眼可读） ---- */
+        /* ---- 电子眼面板（v1.9.25：横向大号，当前车速/距电子眼距离一眼可读） ---- */
         camPanel = Ui.row(c);
         camPanel.setGravity(Gravity.CENTER_VERTICAL);
         camPanel.setPadding(12, 8, 16, 8);
@@ -192,7 +180,7 @@ public class MinimNavCard extends RoundedCard {
 
         LinearLayout camDistCol = Ui.col(c);
         camDistCol.setGravity(Gravity.CENTER_HORIZONTAL);
-        camDistCol.addView(Ui.text(c, "剩余距离", 12, MinimSkin.tx3(), false));
+        camDistCol.addView(Ui.text(c, "距电子眼", 12, MinimSkin.tx3(), false));
         LinearLayout camDistRow = Ui.row(c);
         camDistRow.setGravity(Gravity.CENTER_VERTICAL);
         camDistVal = Ui.text(c, "--", 28, MinimSkin.tx(), true);
@@ -220,24 +208,24 @@ public class MinimNavCard extends RoundedCard {
         {
             android.graphics.drawable.GradientDrawable gd = (android.graphics.drawable.GradientDrawable) cjBar.getBackground();
             gd.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
-            gd.setColor(MinimSkin.night() ? 0x3324303F : 0xFFE2E8F0);
+            gd.setColor(MinimSkin.panelFill());
             gd.setCornerRadius(s(50));
         }
         cjJy = new ImageView(c);
         cjJy.setImageBitmap(io.github.ybshayu.ns.ui.Vec.stroked(
                     io.github.ybshayu.ns.ui.IconPaths.PREV, 40,
-                    0xFF323232));
+                    MinimSkin.tx()));
         cjJy.setScaleType(ImageView.ScaleType.FIT_CENTER);
         cjBar.addView(cjJy, Ui.lpm(22, 22, 0, 0, 0, 0, 0));
-        cjRemain = Ui.text(c, "", 17, MinimSkin.tx(), true);
+        cjRemain = Ui.text(c, "", 20, MinimSkin.tx(), true);
         cjBar.addView(cjRemain, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 10, 0, 0, 0));
         cjBar.addView(Ui.spacer(c));
-        cjEst = Ui.text(c, "", 17, MinimSkin.tx(), true);
+        cjEst = Ui.text(c, "", 20, MinimSkin.tx(), true);
         cjBar.addView(cjEst);
         ImageView exitIco = new ImageView(c);
         exitIco.setImageBitmap(io.github.ybshayu.ns.ui.Vec.minim(
                     io.github.ybshayu.ns.ui.IconPaths.CLOSE, 40,
-                    0xFF3A4A63, 0xFFD7DFEA));
+                    MinimSkin.tx2(), MinimSkin.tx2()));
         exitIco.setScaleType(ImageView.ScaleType.FIT_CENTER);
         exitIco.setPadding(s(8), s(8), s(8), s(8));
         exitIco.setOnClickListener(new OnClickListener() {
@@ -270,7 +258,7 @@ public class MinimNavCard extends RoundedCard {
         b.setBackground(Ui.glass(14f, MinimSkin.panelFill(), MinimSkin.panelBrd()));
         ImageView ico = new ImageView(c);
         ico.setImageBitmap(io.github.ybshayu.ns.ui.Vec.minim(path, 22,
-                0xFF3A4A63, 0xFFD7DFEA));
+                MinimSkin.tx2(), MinimSkin.tx2()));
         ico.setScaleType(ImageView.ScaleType.FIT_CENTER);
         b.addView(ico, Ui.lp(22, 22));
         TextView t = Ui.text(c, label, 13, MinimSkin.tx(), false);
@@ -310,12 +298,12 @@ public class MinimNavCard extends RoundedCard {
         speed.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, s(96));
         speedUnit.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, s(18));
         dist.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, s(40));
-        roadName.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, s(17));
+        roadName.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, s(18));
         uiSize(hldRow, LayoutParams.MATCH_PARENT, s(58));
         Ui.margin(hldRow, s(24), s(14), s(24), 0);
-        laneTip.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, s(16));
-        cjRemain.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, s(19));
-        cjEst.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, s(19));
+        laneTip.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, s(18));
+        cjRemain.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, s(20));
+        cjEst.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, s(20));
         uiSize(cjJy, s(24), s(24));
         camLimit.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, s(24));
         uiSize(camLimit, s(64), s(64));

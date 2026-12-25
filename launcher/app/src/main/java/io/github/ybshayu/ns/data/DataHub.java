@@ -1392,11 +1392,24 @@ public final class DataHub {
         scheduleBtRetry("指令异常: " + t);
     }
 
+    /** 点击播控后的乐观播放态窗口（ms）：车机回推可能延迟或不来，按钮不能卡在旧图标。 */
+    private static final long OPTIMISTIC_PLAY_MS = 900L;
+    private long optimisticPlayUntilMs;
+    private boolean optimisticPlayValue;
+
+    /** 发出蓝牙播控指令后乐观翻转本地 playing，并开一个短抑制窗防止迟到旧回推把按钮打回。 */
+    private void optimisticPlay(boolean playing) {
+        optimisticPlayValue = playing;
+        optimisticPlayUntilMs = SystemClock.elapsedRealtime() + OPTIMISTIC_PLAY_MS;
+        updatePlayStatus(playing);
+    }
+
     public void musicPlay() {
         fl().log("BTM", "指令 play, binder=" + (btMusic != null ? "已连接" : "未连接"));
         if (btMusic == null) return;
         try {
             btMusic.play();
+            optimisticPlay(true);
         } catch (Throwable t) {
             btFail(t);
         }
@@ -1407,62 +1420,72 @@ public final class DataHub {
         if (btMusic == null) return;
         try {
             btMusic.pause();
+            optimisticPlay(false);
         } catch (Throwable t) {
             btFail(t);
         }
     }
 
-    public void musicPrev() {
+    /** 上一首：返回是否成功发出指令，供 UI 在未连接时给反馈。 */
+    public boolean musicPrev() {
         if (curSource == SourceClient.SRC_RADIO) {
             fl().log("RADIO", "指令 prev, binder=" + (radioClient != null ? "已连接" : "未连接"));
-            if (radioClient != null) radioClient.prev();
-            return;
+            if (radioClient == null) return false;
+            radioClient.prev();
+            return true;
         }
         if (curSource == SourceClient.SRC_USB_MUSIC) {
             if (!ensureUsb()) {
                 fl().log("USB", "指令 prev 失败：binder 不可用");
-                return;
+                return false;
             }
             fl().log("USB", "指令 prev, binder=已连接");
             usbClient.prev();
-            return;
+            return true;
         }
         fl().log("BTM", "指令 prev, binder=" + (btMusic != null ? "已连接" : "未连接"));
-        if (btMusic == null) return;
+        if (btMusic == null) return false;
         try {
             btMusic.prev();
+            return true;
         } catch (Throwable t) {
             btFail(t);
+            return false;
         }
     }
 
-    public void musicNext() {
+    /** 下一首：返回是否成功发出指令，供 UI 在未连接时给反馈。 */
+    public boolean musicNext() {
         if (curSource == SourceClient.SRC_RADIO) {
             fl().log("RADIO", "指令 next, binder=" + (radioClient != null ? "已连接" : "未连接"));
-            if (radioClient != null) radioClient.next();
-            return;
+            if (radioClient == null) return false;
+            radioClient.next();
+            return true;
         }
         if (curSource == SourceClient.SRC_USB_MUSIC) {
             if (!ensureUsb()) {
                 fl().log("USB", "指令 next 失败：binder 不可用");
-                return;
+                return false;
             }
             fl().log("USB", "指令 next, binder=已连接");
             usbClient.next();
-            return;
+            return true;
         }
         fl().log("BTM", "指令 next, binder=" + (btMusic != null ? "已连接" : "未连接"));
-        if (btMusic == null) return;
+        if (btMusic == null) return false;
         try {
             btMusic.next();
+            return true;
         } catch (Throwable t) {
             btFail(t);
+            return false;
         }
     }
 
-    public void musicPlayPause() {
+    /** 播放/暂停：返回是否成功发出指令，供 UI 在未连接时给反馈。 */
+    public boolean musicPlayPause() {
         if (curSource == SourceClient.SRC_RADIO) {
-            if (radioClient == null) return;
+            if (radioClient == null) return false;
             if (radioPlaying) {
                 radioClient.pause();
                 radioPlaying = false;
@@ -1472,20 +1495,25 @@ public final class DataHub {
             }
             radioSlot.playing = radioPlaying;
             fl().log("RADIO", "指令 playPause -> " + (radioPlaying ? "播放" : "暂停"));
-            return;
+            notifyMusic();
+            return true;
         }
         if (curSource == SourceClient.SRC_USB_MUSIC) {
             if (!ensureUsb()) {
                 fl().log("USB", "指令 playPause 失败：binder 不可用");
-                return;
+                return false;
             }
             boolean wasPlaying = usbClient.isPlaying();
             if (wasPlaying) usbClient.pause(); else usbClient.play();
-            fl().log("USB", "指令 playPause -> " + (wasPlaying ? "暂停" : "播放"));
-            return;
+            usbSlot.playing = !wasPlaying;   // 乐观翻转，下一秒 arbTick 会用真实 isPlaying 校正
+            fl().log("USB", "指令 playPause -> " + (!wasPlaying ? "播放" : "暂停"));
+            notifyMusic();
+            return true;
         }
         boolean playing = music.playing;
+        if (btMusic == null) return false;
         if (playing) musicPause(); else musicPlay();
+        return true;
     }
 
     public void stop() {
@@ -2164,6 +2192,10 @@ public final class DataHub {
 
     public void updatePlayStatus(boolean playing) {
         synchronized (music) {
+            /* 点击播控后 900ms 内的迟到回推若与乐观态相反，忽略：
+             * 车机 A2DP_PLAYSTATUS 常比 binder 指令慢半拍，别把刚翻好的按钮打回旧态。 */
+            if (playing != optimisticPlayValue
+                    && SystemClock.elapsedRealtime() < optimisticPlayUntilMs) return;
             if (playing == music.playing) return;
             music.playing = playing;
             if (playing) {

@@ -12,6 +12,7 @@ import io.github.ybshayu.ns.diag.FlightLog;
 import io.github.ybshayu.ns.ui.IconPaths;
 import io.github.ybshayu.ns.ui.IconView;
 import io.github.ybshayu.ns.ui.Palette;
+import io.github.ybshayu.ns.ui.Tokens;
 import io.github.ybshayu.ns.ui.Ui;
 
 import java.util.ArrayList;
@@ -183,8 +184,8 @@ public class StatusBar extends FrameLayout {
         /* ---- 中：时间 + 日期星期 ---- */
         LinearLayout mid = Ui.row(c);
         mid.setGravity(Gravity.CENTER_VERTICAL);
-        clock = addText(c, mid, "--:--", 29, true);
-        date = addText(c, mid, "", 19, false);
+        clock = addText(c, mid, "--:--", (int) Tokens.T_TITLE, true);
+        date = addText(c, mid, "", (int) Tokens.T_LABEL, false);
         date.setAlpha(0.9f);
         ((LinearLayout.LayoutParams) date.getLayoutParams()).leftMargin = 12;
         addView(mid, Ui.flGravity(WRAP, WRAP, Gravity.CENTER));
@@ -376,7 +377,7 @@ public class StatusBar extends FrameLayout {
         night = n;
         dayNightIcon.setPath(n ? IconPaths.MOON : SUN,
                 IconPaths.VB, IconPaths.VB, IconPaths.STROKE);
-        dayNightIcon.setColor(n ? 0xFFA9CDFF : 0xFFFFD479);
+        dayNightIcon.setColor(n ? 0xFFA9CDFF : (lightMode ? 0xFF995C00 : 0xFFFFD479));
         pulseDayNight();
     }
 
@@ -413,6 +414,8 @@ public class StatusBar extends FrameLayout {
                 lightMode ? 0x14FFFFFF : 0x1AFFFFFF,
                 lightMode ? 0x33232D3B : 0x3DFFFFFF));
         for (Toggle t : toggles) if (t != null) t.setOn(t.on);
+        /* 浅底顶栏时太阳图标原来的浅黄 #FFD479 会糊在浅蓝天空上，切深琥珀。 */
+        dayNightIcon.setColor(night ? 0xFFA9CDFF : (lightMode ? 0xFF995C00 : 0xFFFFD479));
         /* v2.7.19：这里原来写 setActive(activePage + 1); setActive(activePage);
          * 是为了绕过 setActive 的 early return。现在 setActive 每次都重刷，一次就够。 */
         setActive(activePage);

@@ -15,6 +15,7 @@ import android.widget.TextView;
 import io.github.ybshayu.ns.ui.IconPaths;
 import io.github.ybshayu.ns.ui.IconView;
 import io.github.ybshayu.ns.ui.Palette;
+import io.github.ybshayu.ns.ui.Tokens;
 import io.github.ybshayu.ns.ui.Ui;
 
 /**
@@ -54,7 +55,7 @@ public class DockBar extends FrameLayout {
 
     public DockBar(Context c) {
         super(c);
-        setBackground(Ui.glass(20f, Palette.DOCK_BG, Palette.CARD_BD));
+        setBackground(Ui.glass(20f, Palette.dock(), Palette.cardBd()));
         setPadding(16, 0, 16, 0);
 
         LinearLayout row = Ui.row(c);
@@ -72,11 +73,11 @@ public class DockBar extends FrameLayout {
         mini.addView(album, Ui.lp(46, 46));
         LinearLayout mt = Ui.col(c);
         mt.setGravity(Gravity.CENTER_VERTICAL);
-        song = Ui.text(c, "未在播放", 14, Palette.TX, true);
+        song = Ui.text(c, "未在播放", (int) Tokens.T_BODY, Palette.TX, true);
         song.setSingleLine(true);
         song.setEllipsize(android.text.TextUtils.TruncateAt.END);
         mt.addView(song);
-        artist = Ui.text(c, "", 11, Palette.TX, false);
+        artist = Ui.text(c, "", (int) Tokens.T_CAPTION, Palette.TX, false);
         artist.setAlpha(0.55f);
         artist.setSingleLine(true);
         artist.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -89,7 +90,7 @@ public class DockBar extends FrameLayout {
         lyricBox.setGravity(Gravity.CENTER);
         lyricBox.setPadding(16, 0, 16, 0);
         /* v1.9.16：用户反馈歌词太小，15 → 20px（Dock 高 72，单行仍放得下）。 */
-        lyric = Ui.text(c, "", 20, Palette.LYRIC, false);
+        lyric = Ui.text(c, "", (int) Tokens.T_HEAD, Palette.LYRIC, false);
         lyric.setSingleLine(true);
         lyric.setEllipsize(android.text.TextUtils.TruncateAt.END);
         lyricBox.addView(lyric);
@@ -99,14 +100,17 @@ public class DockBar extends FrameLayout {
         musicGroup = Ui.row(c);
         ((LinearLayout) musicGroup).setGravity(Gravity.CENTER_VERTICAL);
 
+        /* Phase 2：透明 padding 把命中区扩至 48×48，图标视觉尺寸不变（照搬 StatusBar 补偿法）。 */
+        FrameLayout prevBtn = Ui.frame(c);
         IconView prev = Ui.icon(c, IconPaths.PREV, 20, Palette.TX);
         prev.setAlpha(0.9f);
-        prev.setOnClickListener(new OnClickListener() {
+        prevBtn.addView(prev, Ui.flGravity(20, 20, Gravity.CENTER));
+        prevBtn.setOnClickListener(new OnClickListener() {
             public void onClick(View v) {
                 if (listener != null) listener.onPrev();
             }
         });
-        ((LinearLayout) musicGroup).addView(prev, Ui.lp(24, 24));
+        ((LinearLayout) musicGroup).addView(prevBtn, Ui.lp(48, 48));
 
         FrameLayout playBtn = Ui.frame(c);
         playIcon = Ui.iconFill(c, IconPaths.PLAY, 22, Palette.TX);
@@ -116,16 +120,18 @@ public class DockBar extends FrameLayout {
                 if (listener != null) listener.onMusicToggle();
             }
         });
-        ((LinearLayout) musicGroup).addView(playBtn, Ui.lpm(34, 34, 0, 12, 0, 0, 0));
+        ((LinearLayout) musicGroup).addView(playBtn, Ui.lpm(48, 48, 0, 4, 0, 0, 0));
 
+        FrameLayout nextBtn = Ui.frame(c);
         IconView next = Ui.icon(c, IconPaths.NEXT, 20, Palette.TX);
         next.setAlpha(0.9f);
-        next.setOnClickListener(new OnClickListener() {
+        nextBtn.addView(next, Ui.flGravity(20, 20, Gravity.CENTER));
+        nextBtn.setOnClickListener(new OnClickListener() {
             public void onClick(View v) {
                 if (listener != null) listener.onNext();
             }
         });
-        ((LinearLayout) musicGroup).addView(next, Ui.lpm(24, 24, 0, 12, 0, 0, 0));
+        ((LinearLayout) musicGroup).addView(nextBtn, Ui.lpm(48, 48, 0, 4, 0, 0, 0));
         row.addView(musicGroup, Ui.lp(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT));
 
         musicHint = Ui.text(c, "", 12, Palette.TX, false);

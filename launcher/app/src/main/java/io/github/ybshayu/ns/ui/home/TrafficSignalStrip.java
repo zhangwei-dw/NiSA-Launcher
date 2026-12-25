@@ -132,7 +132,7 @@ public class TrafficSignalStrip extends View {
         canvas.drawRoundRect(bounds, height * 0.2f, height * 0.2f, paint);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(Math.max(1f, height * 0.014f));
-        paint.setColor(customColors ? borderColor : Palette.CARD_BD);
+        paint.setColor(customColors ? borderColor : Palette.cardBd());
         bounds.inset(paint.getStrokeWidth() * 0.5f, paint.getStrokeWidth() * 0.5f);
         canvas.drawRoundRect(bounds, height * 0.2f, height * 0.2f, paint);
         for (int index = 0; index < signals.length; index++) {

@@ -64,7 +64,7 @@ public class ScenarioPage extends Page {
         String[] s = SCN[idx];
         LinearLayout box = Ui.col(c);
         box.setTag(Ui.TAG_CARD);
-        box.setBackground(Ui.glass(18f, Palette.card(), Palette.CARD_BD));
+        box.setBackground(Ui.glass(18f, Palette.card(), Palette.cardBd()));
         box.setPadding(18, 18, 18, 18);
 
         LinearLayout head = Ui.row(c);

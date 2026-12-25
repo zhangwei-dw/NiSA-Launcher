@@ -27,8 +27,8 @@ import android.widget.FrameLayout;
  */
 public class RoundedCard extends FrameLayout {
 
-    /** 设计空间（1280×720）圆角半径。 */
-    private static final float RADIUS = 20f;
+    /** 设计空间（1280×720）圆角半径：主卡 22（Tokens.R_CARD）。 */
+    private static final float RADIUS = io.github.ybshayu.ns.ui.Tokens.R_CARD;
 
     private final Path clip = new Path();
     private final RectF bounds = new RectF();
@@ -68,7 +68,7 @@ public class RoundedCard extends FrameLayout {
         sheenShader = new LinearGradient(0f, 0f, 0f, Math.max(1f, h * 0.42f),
                 MinimSkin.glassSheen(), 0x00FFFFFF, Shader.TileMode.CLAMP);
         edgePaint.setStyle(Paint.Style.STROKE);
-        edgePaint.setStrokeWidth(2f);
+        edgePaint.setStrokeWidth(1.5f);
         edgePaint.setColor(MinimSkin.glassEdge());
         edgeRect.set(1f, 1f, w - 1f, h - 1f);
         shaderReady = true;
@@ -99,7 +99,7 @@ public class RoundedCard extends FrameLayout {
         boolean drew = MinimBackdrop.drawForCard(canvas, this, w, h, night, bmpPaint);
         if (!drew) {
             fillPaint.setShader(null);
-            fillPaint.setColor(night ? 0xFF202A38 : 0xFFF4F6F8);
+            fillPaint.setColor(MinimSkin.panelFill());
             canvas.drawRect(0f, 0f, w, h, fillPaint);
         }
         /* 2) 磨砂霜层 */

@@ -291,7 +291,7 @@ public class AppsPage extends Page implements AppRepo.Listener {
         boolean sel = arrangeMode && e.pkg.equals(selectedPkg);
         tile.setBackground(Ui.glass(18f,
                 sel ? 0x552E6BF0 : Palette.card(),
-                sel ? 0xFF2E6BF0 : (arrangeMode ? 0x66FFFFFF : Palette.CARD_BD)));
+                sel ? 0xFF2E6BF0 : (arrangeMode ? 0x66FFFFFF : Palette.cardBd())));
         tile.setPadding(8, 16, 8, 16);
 
         LinearLayout col = Ui.col(c);

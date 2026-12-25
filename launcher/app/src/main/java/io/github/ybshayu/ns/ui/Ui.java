@@ -101,7 +101,7 @@ public final class Ui {
 
     /** 卡片底（规范 §4）。 */
     public static GradientDrawable card() {
-        return glass(Palette.CARD_R, Palette.card(), Palette.CARD_BD);
+        return glass(Palette.CARD_R, Palette.card(), Palette.cardBd());
     }
 
     /** 芯片底（规范 §4）。 */

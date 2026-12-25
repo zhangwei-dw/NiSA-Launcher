@@ -58,38 +58,37 @@ public final class MinimSkin {
      * 只改页面配色与视觉亮度，沿用原昼夜判断，不加任何屏幕亮度调节。
      */
 
+    /* 色值对齐 Phase 1 Tier B 令牌：
+     * 昼 tx #232D3B / tx2 #4A5668 / tx3 #5A6577；夜 #F2F5F9 / #A2ADBD / #8A96A8。 */
     public static int tx() {
         return night() ? 0xFFF2F5F9 : 0xFF232D3B;
     }
 
     public static int tx2() {
-        return night() ? 0xFFA2ADBD : 0xFF5A6577;
+        return night() ? 0xFFA2ADBD : 0xFF4A5668;
     }
 
     public static int tx3() {
-        return night() ? 0xFF6A7587 : 0xFF8B96A6;
+        return night() ? 0xFF8A96A8 : 0xFF5A6577;
     }
 
     public static int lyric() {
-        return night() ? 0xFF9FD0FF : 0xFF2F7AE5;
+        return night() ? 0xFF9FD0FF : 0xFF2062C4;
     }
 
     /* ---------- 强调色 ---------- */
 
     /**
-     * v2.8.2：昼间强调色从 #4DA3FF 加深到 #2F7AE5。
-     *
-     * <p>原来的浅蓝是按「卡面纯白」配的。v2.8.2 把卡面压成雾灰后，浅蓝叠在雾灰上
-     * 只剩 2.8:1，源标签字和进度条都发飘；加深一档回到 4.2:1。
-     * 夜里仍是 v5 的 #4DA3FF，跟全局强调色一致，不分裂。
+     * 昼间 Tier B 强调色 = Phase 1 令牌 #2062C4（5.36:1 on 雾白 0xD1E4EAF2）；
+     * 夜间仍是 #4DA3FF，跟全局强调色一致。
      */
     public static int acc() {
-        return night() ? 0xFF4DA3FF : 0xFF2F7AE5;
+        return night() ? 0xFF4DA3FF : 0xFF2062C4;
     }
 
     /** 强调色的淡底（选中芯片、图标底）。 */
     public static int accBg() {
-        return night() ? 0x2E4DA3FF : 0x242F7AE5;
+        return night() ? 0x2E4DA3FF : 0x242062C4;
     }
 
     /* ---------- 玻璃层（顶部卡 / cj 条 / 快捷按钮） ---------- */
@@ -105,7 +104,7 @@ public final class MinimSkin {
     }
 
     public static int panelBrd() {
-        return night() ? 0x21FFFFFF : 0x1A232D3B;
+        return night() ? 0x21FFFFFF : 0x33FFFFFF;
     }
 
     /* ---------- v2.9.8 毛玻璃卡面 ---------- */
@@ -143,7 +142,7 @@ public final class MinimSkin {
 
     public static int chipBrd(boolean on) {
         if (on) return acc();
-        return night() ? 0x24FFFFFF : 0x1A232D3B;
+        return night() ? 0x21FFFFFF : 0x33FFFFFF;
     }
 
     /* ---------- 卡面资源染色 ---------- */

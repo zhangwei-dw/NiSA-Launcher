@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NiSA Launcher v1.0.13 · 真机运行截图</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef1f5;color:#1c2530;font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+header{padding:22px 28px 14px;background:#fff;border-bottom:1px solid #dde3ea}
+h1{margin:0 0 6px;font-size:20px}header p{margin:0;color:#51606f;font-size:13px}
+.note{margin:12px 28px 0;padding:12px 16px;background:#fff;border:1px solid #dde3ea;border-left:3px solid #2062C4;border-radius:8px;font-size:13px;color:#33414f}
+.note b{color:#1c2530} .note ul{margin:6px 0 0 18px;padding:0} .note li{margin:3px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(430px,1fr));gap:18px;padding:18px 28px 34px}
+figure{margin:0;background:#fff;border:1px solid #dde3ea;border-radius:10px;overflow:hidden}
+figure img{display:block;width:100%;height:auto;background:#0b0f18}
+figcaption{padding:10px 14px 12px;display:flex;flex-direction:column;gap:3px}
+figcaption b{font-size:14px;color:#16202b} figcaption span{font-size:12.5px;color:#51606f}
+</style></head><body>
+<header><h1>NiSA Launcher v1.0.13 · 真机运行截图</h1>
+<p>Android 4.4.3（API 19）x86 模拟器 · 1920×1080 横屏 · 安装 v1.0.13 APK 后 adb 实拍（点击图片可看原图 1920×1080）</p></header>
+<div class="note"><b>本次实跑发现（供决定是否修）：</b>
+<ul>
+<li><b>白天巡航第二屏顶栏对比度低</b>：时钟/日期/右侧胶囊仍是白字叠在浅蓝天空上；原因 <code>HomeActivity.updateTopbarTheme()</code> 仅对极简页调用 <code>statusBar.setLightMode(minim &amp;&amp; !night)</code>，信息页白天没切深色字。</li>
+<li><b>非补丁高德单灯帧不会进三槽</b>：单灯兜底 pack 的 direction=UNKNOWN，<code>findSignal(LEFT/STRAIGHT/RIGHT)</code> 匹配不到，② 仍是「—」；你给的 9.1.87 带 <code>lightsData</code> 所以实测能显示三方向灯（图中 9/10/17）。</li>
+<li><b>白天 ④ 车速卡比其它卡偏灰</b>：<code>Tokens.surfaceGlassLight()</code> 日间 0x8C101A2C 叠浅底；与方案 A 主卡不一致，略突兀。</li>
+<li><b>极简导航卡「剩余距离」实为电子眼距离</b>（CAMERA_DIST 340m），易误读为剩余里程，建议改「距电子眼」。</li>
+<li>模拟器无网络/定位：天气显示「天气获取中 / 天气暂无·点击重试」（非缺陷）；卡片页窄天气卡该文案首字被裁。</li>
+</ul></div>
+<div class="grid">
+<figure><a href="01-minim-night.png" target="_blank"><img src="01-minim-night.png" alt="极简主页 · 夜间（三卡等宽 + 音乐播放中）" loading="lazy"></a><figcaption><b>极简主页 · 夜间（三卡等宽 + 音乐播放中）</b><span>默认进入页。Tier B 深灰蓝毛玻璃三卡、夜间车模（尾灯亮）、中间音乐卡播放《夜空中最亮的星》、右侧日期天气与应用。</span></figcaption></figure><figure><a href="02-minim-day-playing.png" target="_blank"><img src="02-minim-day-playing.png" alt="极简主页 · 日间（三卡等宽 + 音乐播放中）" loading="lazy"></a><figcaption><b>极简主页 · 日间（三卡等宽 + 音乐播放中）</b><span>同一页的日间态：昼间雾白毛玻璃 + 深色字，强调色 #2062C4。</span></figcaption></figure><figure><a href="03-minim-day-expanded.png" target="_blank"><img src="03-minim-day-expanded.png" alt="极简主页 · 双击左卡展开（昼）" loading="lazy"></a><figcaption><b>极简主页 · 双击左卡展开（昼）</b><span>左导航卡 2f 展开：大转向箭头 + 180 米后 + 深南大道、5 车道（第 3 道推荐）、限速 60 / 当前车速 42 / 电子眼 340m、底部 TMC 路况条与剩余 5.2 公里 · 预计 11 分钟。</span></figcaption></figure><figure><a href="04-cruise-night-full.png" target="_blank"><img src="04-cruise-night-full.png" alt="巡航第二屏 · 夜间满配" loading="lazy"></a><figcaption><b>巡航第二屏 · 夜间满配</b><span>左驾驶 660 / 右座舱 556：① 180 米后·金田路 ② 三方向灯组 9红/10红/17绿（导航方向左转描边强调）③ 5 车道·请走第 3 车道 ④ 42 km/h·限速 60·电子眼 340m ⑤ 天气卡 ⑥ 音乐播放中；顶栏「导航中」绿点胶囊。</span></figcaption></figure><figure><a href="05-cruise-day-full.png" target="_blank"><img src="05-cruise-day-full.png" alt="巡航第二屏 · 日间满配" loading="lazy"></a><figcaption><b>巡航第二屏 · 日间满配</b><span>方案 A 提纯深蓝灰玻璃（.88）。三方向灯组/车道/限速/电子眼/音乐与夜间同数据。</span></figcaption></figure><figure><a href="06-cruise-day-empty.png" target="_blank"><img src="06-cruise-day-empty.png" alt="巡航第二屏 · 空态（昼）" loading="lazy"></a><figcaption><b>巡航第二屏 · 空态（昼）</b><span>未注入数据时：① 导航就绪/开启巡航 ② 灯组占位 — ③ 车道信息·等待巡航数据 ④ 0 km/h·限速占位·电子眼空条 ⑤ 天气获取中 ⑥ 未在播放/暂无歌词（无假歌词）。</span></figcaption></figure><figure><a href="07-cards-night.png" target="_blank"><img src="07-cards-night.png" alt="卡片主页 · 夜间满配" loading="lazy"></a><figcaption><b>卡片主页 · 夜间满配</b><span>顶部 NavZone（灯组 + 车道 + 导航条 + 电子眼红色信息胶囊）叠在星空壁纸上；底部三卡：天气窄卡 / 音乐 1.85 宽卡播放中 / 应用窄卡。</span></figcaption></figure><figure><a href="08-cards-day.png" target="_blank"><img src="08-cards-day.png" alt="卡片主页 · 日间满配" loading="lazy"></a><figcaption><b>卡片主页 · 日间满配</b><span>同数据日间态；可见顶部灯组 5/6/13、车道、导航条与底部三卡权重分配。</span></figcaption></figure><figure><a href="09-settings-day.png" target="_blank"><img src="09-settings-day.png" alt="设置页 · 日间" loading="lazy"></a><figcaption><b>设置页 · 日间</b><span>双栏：桌面 6 开关 + 颜色自定义 27 色板（卡片底色/普通车道箭头）。导航中「信息页显示驾驶信息」自动置灰；底部 Dock 常驻显示播放中歌曲。</span></figcaption></figure><figure><a href="10-apps-day.png" target="_blank"><img src="10-apps-day.png" alt="应用页 · 6 列网格" loading="lazy"></a><figcaption><b>应用页 · 6 列网格</b><span>全部/用户应用/系统应用分类 + 编辑按钮 + 底部 Dock。</span></figcaption></figure>
+</div></body></html>

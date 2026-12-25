@@ -50,10 +50,10 @@ public class MinimHome extends FrameLayout {
 
     public static final int NAV = 0, MUSIC = 1, WAPP = 2;
 
-    /* 卡间白竖条：30px 间隔带 + 6×80px 胶囊（设计空间 1280×720，数值同 v1.9.7 之前）。 */
+    /* 卡间白竖条：30px 间隔带 + 8×96px 胶囊（Phase 2 决策 3：抬升余光可辨度，仍不接收触摸）。 */
     private static final int GRIP_W = 30;
-    private static final int PILL_W = 6;
-    private static final int PILL_H = 80;
+    private static final int PILL_W = 8;
+    private static final int PILL_H = 96;
 
     public interface Listener {
         void onOpenNav();
@@ -87,6 +87,10 @@ public class MinimHome extends FrameLayout {
     private final int[] slots = new int[3];
     /** -1 = 全收起，0..2 = 展开槽。 */
     private int expanded = -1;
+    /** Phase 2 决策 3：导航中强制左卡展开、禁用双击重排，导航结束恢复用户上次选择。 */
+    private boolean navDriving;
+    private int savedExpand = -1;
+    private int[] savedSlots;
 
     private Listener listener;
 
@@ -524,7 +528,8 @@ public class MinimHome extends FrameLayout {
             lastTapCard = null;
             lastTapAt = 0;
             int i = indexOf(card);
-            if (i >= 0) setExpanded(expanded == i ? -1 : i);
+            /* 导航中禁止双击重排整屏，避免驾驶分心。 */
+            if (i >= 0 && !navDriving) setExpanded(expanded == i ? -1 : i);
             return;
         }
         lastTapCard = card;
@@ -688,6 +693,30 @@ public class MinimHome extends FrameLayout {
 
     public void updateNav(DataHub hub) {
         navCard.update(hub);
+        if (hub == null) return;
+        boolean driving = hub.navigating();
+        if (driving != navDriving) {
+            navDriving = driving;
+            if (driving) {
+                savedExpand = expanded;
+                savedSlots = new int[]{slots[0], slots[1], slots[2]};
+                if (expanded != 0 || slots[0] != NAV) {
+                    /* 强制左导航卡展开，槽位归位到 0（不落盘，导航结束恢复）。 */
+                    slots[0] = NAV;
+                    expanded = 0;
+                    buildRow();
+                }
+            } else {
+                expanded = savedExpand;
+                if (savedSlots != null) {
+                    slots[0] = savedSlots[0];
+                    slots[1] = savedSlots[1];
+                    slots[2] = savedSlots[2];
+                    savedSlots = null;
+                }
+                buildRow();
+            }
+        }
     }
 
     public void updateMusic(DataHub hub) {
