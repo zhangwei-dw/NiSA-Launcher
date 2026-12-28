@@ -1,9 +1,14 @@
 package io.github.ybshayu.ns.ui.page;
 
+import android.Manifest;
+import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
+import android.os.Build;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Gravity;
@@ -11,20 +16,33 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import io.github.ybshayu.ns.R;
+import io.github.ybshayu.ns.data.CarModelStore;
 import io.github.ybshayu.ns.data.DataHub;
 import io.github.ybshayu.ns.data.Health;
 import io.github.ybshayu.ns.data.Prefs;
 import io.github.ybshayu.ns.data.WeatherCities;
 import io.github.ybshayu.ns.diag.FlightLog;
+import io.github.ybshayu.ns.ui.IconPaths;
 import io.github.ybshayu.ns.ui.Palette;
 import io.github.ybshayu.ns.ui.Ui;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * 设置页（规范 §9）。
@@ -44,6 +62,8 @@ public class SettingsPage extends Page {
         void onHomeLockChanged();
         /** v2.9.9：极简页毛玻璃开关变了，主页立即重画。 */
         void onMinimGlassChanged();
+        /** v1.1.1：车辆模型切换，极简页导航卡立即换图。 */
+        void onCarModelChanged();
         void onColorsChanged();
         void onWeatherCity(int adcode, String name);
         void onWeatherRefresh();
@@ -108,6 +128,24 @@ public class SettingsPage extends Page {
     private TextView amapPkgDesc;
     private View amapOverlay;
 
+    /* v1.1.1：极简页车辆模型选择 */
+    private TextView carModelDesc;
+    private View carModelOverlay;
+
+    /* v1.1.2：自定义车模——存储文件选择器 + 权限 */
+    private static final int REQ_CAR_STORAGE = 4207;
+    private static final int CAR_SCAN_MAX = 40;
+    private static final int CAR_SCAN_VISITED = 700;
+    private static final ExecutorService CAR_THUMBS = Executors.newFixedThreadPool(2);
+    private View carFileOverlay;
+    private LinearLayout carFileList;
+    private TextView carFilePath;
+    private File carFileDir;
+    private int carFileToken;
+    private boolean carImporting;
+    private boolean carPermShown;
+    private Runnable carPermPending;
+
     /* v2.1.5：系统自检面板。每 2 秒刷一次，但只在页面可见时才真的更新。 */
     private TextView[] healthBinder;
     private TextView healthAmap, healthWeather, healthNet, healthGps, healthLog;
@@ -164,6 +202,8 @@ public class SettingsPage extends Page {
         /* v2.9.18：USB 随机播放（重插 U 盘后自动保持随机） */
         c1.addView(rowToggle(c, 5, "USB 随机播放", "重插 U 盘后保持随机模式"),
                 Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        /* v1.1.1：极简页车辆模型（内置车模图片点选） */
+        c1.addView(carModelRow(c), Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         c1.addView(amapPkgRow(c), Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         c1.addView(link(c, "场景助手", "上车欢迎 · 下班回家…", 1));
         c1.addView(link(c, "壁纸", "昼夜双槽 · U 盘导入", 2));
@@ -570,6 +610,7 @@ public class SettingsPage extends Page {
     /** 高德控制包选择浮层（内嵌 View，车机上 Dialog 会渲染成黑块）。 */
     private void showAmapPkgPicker() {
         dismissAmapPicker();
+        dismissCarModelPicker();
         final Context c = getContext();
         final java.util.ArrayList<String> pkgs = installedAmapPkgs();
 
@@ -677,6 +718,867 @@ public class SettingsPage extends Page {
         ViewGroup root = (ViewGroup) amapOverlay.getParent();
         if (root != null) root.removeView(amapOverlay);
         amapOverlay = null;
+    }
+
+    /* ---------- v1.1.1 / v1.1.2：极简页车辆模型 ---------- */
+
+    private static final String[] CAR_MODEL_NAMES = {"随昼夜", "白色经典", "夜间亮灯", "自定义"};
+    private static final String[] CAR_MODEL_DESCS = {
+            "白天白车 · 夜间亮灯", "白色车身 · 固定", "点亮尾灯 · 固定", "从存储导入图片"};
+
+    /** 车辆模型行：副标题显示当前选择，点开图片选择浮层。 */
+    private View carModelRow(Context c) {
+        LinearLayout r = Ui.row(c);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(2, 11, 2, 11);
+        r.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                showCarModelPicker();
+            }
+        });
+
+        LinearLayout texts = Ui.col(c);
+        texts.addView(Ui.text(c, "车辆模型", 14, Palette.TX, false));
+        carModelDesc = Ui.text(c, "", 11, Palette.TX, false);
+        carModelDesc.setAlpha(0.4f);
+        texts.addView(carModelDesc, Ui.lpm(LayoutParams.WRAP_CONTENT,
+                LayoutParams.WRAP_CONTENT, 0, 0, 2, 0, 0));
+        r.addView(texts, Ui.lp(0, LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView arrow = Ui.text(c, "›", 18, Palette.TX, false);
+        arrow.setAlpha(0.35f);
+        r.addView(arrow);
+
+        FrameLayout box = Ui.frame(c);
+        box.addView(r, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        View line = new View(c);
+        line.setBackgroundColor(0x12FFFFFF);
+        box.addView(line, Ui.flpm(LayoutParams.MATCH_PARENT, 1, Gravity.BOTTOM, 0, 0, 0, 0));
+        return box;
+    }
+
+    private void refreshCarModelDesc() {
+        if (carModelDesc == null) return;
+        int m = prefs == null ? Prefs.CAR_AUTO : prefs.getCarModel();
+        if (m == Prefs.CAR_CUSTOM) {
+            carModelDesc.setText(CarModelStore.hasCustom(getContext())
+                    ? "当前：自定义（导入图片）"
+                    : "当前：自定义（未导入，暂用随昼夜）");
+        } else if (m == Prefs.CAR_AUTO) {
+            carModelDesc.setText("当前：随昼夜（昼白 · 夜亮灯）");
+        } else {
+            carModelDesc.setText("当前：" + CAR_MODEL_NAMES[m]);
+        }
+    }
+
+    /** 车辆模型图片选择浮层（内嵌 View，车机上 Dialog 会渲染成黑块）。 */
+    private void showCarModelPicker() {
+        dismissAmapPicker();
+        dismissCarModelPicker();
+        dismissCarFilePicker();
+        final Context c = getContext();
+        final int current = prefs == null ? Prefs.CAR_AUTO : prefs.getCarModel();
+
+        FrameLayout scrim = Ui.frame(c);
+        scrim.setBackgroundColor(0xE6080B12);
+        scrim.setPadding(30, 30, 30, 30 + DOCK_SPACE);
+        scrim.setClickable(true);
+        scrim.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                dismissCarModelPicker();
+            }
+        });
+
+        LinearLayout col = Ui.col(c);
+        scrim.addView(col, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        LinearLayout head = Ui.row(c);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(Ui.text(c, "车辆模型", 20, Palette.TX, true));
+        head.addView(Ui.spacer(c));
+        TextView close = Ui.text(c, "关闭", 14, Palette.TX, false);
+        close.setBackground(Ui.glass(12f, 0x0FFFFFFF, 0x28FFFFFF));
+        close.setPadding(18, 10, 18, 10);
+        close.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                dismissCarModelPicker();
+            }
+        });
+        head.addView(close, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                0, 12, 0, 0, 0));
+        col.addView(head, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        TextView hint = Ui.text(c, "选择极简导航卡上的车模图片，点选立即生效。",
+                11, Palette.TX, false);
+        hint.setAlpha(0.45f);
+        hint.setLineSpacing(0, 1.4f);
+        col.addView(hint, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 12, 0, 0, 0));
+
+        LinearLayout opts = Ui.row(c);
+        for (int i = 0; i < 4; i++) {
+            opts.addView(carModelCard(c, i, i == current),
+                    Ui.lpm(0, 300, 1f, i == 0 ? 0 : 12, 0, 0, 0));
+        }
+        col.addView(opts, Ui.lpm(LayoutParams.MATCH_PARENT, 300, 0, 0, 14, 0, 0));
+
+        /* v1.1.2：从存储导入自定义车模图片 */
+        LinearLayout foot = Ui.row(c);
+        foot.setGravity(Gravity.CENTER_VERTICAL);
+        boolean hasCustom = CarModelStore.hasCustom(c);
+        TextView imp = Ui.text(c, hasCustom ? "更换自定义车模图片…" : "从存储导入自定义车模图片…",
+                13, Palette.TX, true);
+        imp.setBackground(Ui.glass(12f, 0x3D4DA3FF, Palette.ACC));
+        imp.setPadding(18, 10, 18, 10);
+        imp.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                openCarFilePicker();
+            }
+        });
+        foot.addView(imp);
+        TextView tip = Ui.text(c,
+                "支持 PNG / JPG / WebP / BMP，透明背景效果最好；长边超过 1024 自动压缩，导入后复制到车机内部存储，拔 U 盘不影响。",
+                10, Palette.TX, false);
+        tip.setAlpha(0.45f);
+        tip.setLineSpacing(0, 1.3f);
+        foot.addView(tip, Ui.lpm(0, LayoutParams.WRAP_CONTENT, 1f, 14, 0, 0, 0));
+        col.addView(foot, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 14, 0, 0));
+
+        ViewGroup root = (host != null && host.overlayHost() != null)
+                ? host.overlayHost() : this;
+        root.addView(scrim, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        carModelOverlay = scrim;
+    }
+
+    /** 单个车模选项卡：预览图 + 名称 + 说明；选中态蓝边 + 对勾。 */
+    private View carModelCard(Context c, final int model, boolean selected) {
+        boolean hasCustom = model == Prefs.CAR_CUSTOM && CarModelStore.hasCustom(c);
+        if (model == Prefs.CAR_CUSTOM && !hasCustom) selected = false;
+        LinearLayout card = Ui.col(c);
+        card.setPadding(12, 12, 12, 12);
+        card.setBackground(Ui.glass(16f, selected ? 0x3D4DA3FF : 0x14FFFFFF,
+                selected ? Palette.ACC : 0x33FFFFFF));
+        card.setClickable(true);
+
+        FrameLayout preview = Ui.frame(c);
+        preview.setBackground(Ui.glass(12f, 0x1AFFFFFF, 0x1FFFFFFF));
+        if (model == Prefs.CAR_AUTO) {
+            /* 随昼夜：两张并排（左白车、右夜间亮灯） */
+            LinearLayout pair = Ui.row(c);
+            pair.setGravity(Gravity.CENTER);
+            pair.addView(carThumb(c, R.drawable.mm_car_suv),
+                    Ui.lpm(0, LayoutParams.MATCH_PARENT, 1f, 4, 6, 2, 6));
+            pair.addView(carThumb(c, R.drawable.mm_car_suv_drak),
+                    Ui.lpm(0, LayoutParams.MATCH_PARENT, 1f, 2, 6, 4, 6));
+            preview.addView(pair, new FrameLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        } else if (model == Prefs.CAR_CUSTOM) {
+            CarModelStore.Loaded cu = CarModelStore.loadCustom(c);
+            if (cu != null && cu.bitmap != null) {
+                ImageView iv = new ImageView(c);
+                iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                iv.setImageBitmap(cu.bitmap);
+                iv.setPadding(6, 6, 6, 6);
+                preview.addView(iv, new FrameLayout.LayoutParams(
+                        LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+            } else {
+                LinearLayout empty = Ui.col(c);
+                empty.setGravity(Gravity.CENTER);
+                TextView plus = Ui.text(c, "＋", 40, Palette.ACC, true);
+                plus.setGravity(Gravity.CENTER);
+                empty.addView(plus);
+                TextView go = Ui.text(c, "从存储导入", 12, Palette.TX, false);
+                go.setGravity(Gravity.CENTER);
+                go.setAlpha(0.65f);
+                empty.addView(go, Ui.lpm(LayoutParams.WRAP_CONTENT,
+                        LayoutParams.WRAP_CONTENT, 0, 0, 6, 0, 0));
+                preview.addView(empty, new FrameLayout.LayoutParams(
+                        LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+            }
+        } else {
+            int res = model == Prefs.CAR_WHITE
+                    ? R.drawable.mm_car_suv : R.drawable.mm_car_suv_drak;
+            preview.addView(carThumb(c, res), new FrameLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        }
+        card.addView(preview, Ui.lpm(LayoutParams.MATCH_PARENT, 0, 1f, 0, 0, 0, 0));
+
+        LinearLayout nameRow = Ui.row(c);
+        nameRow.setGravity(Gravity.CENTER_VERTICAL);
+        nameRow.addView(Ui.text(c, CAR_MODEL_NAMES[model], 14, Palette.TX, selected));
+        nameRow.addView(Ui.spacer(c));
+        if (selected) {
+            TextView tick = Ui.text(c, "\u2713", 16, Palette.ACC, true);
+            nameRow.addView(tick);
+        }
+        card.addView(nameRow, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 10, 0, 0));
+        TextView desc = Ui.text(c, hasCustom ? "已导入 · 点按使用" : CAR_MODEL_DESCS[model],
+                11, Palette.TX2, false);
+        desc.setAlpha(0.7f);
+        desc.setSingleLine(true);
+        card.addView(desc, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 4, 0, 0));
+
+        card.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                if (model == Prefs.CAR_CUSTOM && !CarModelStore.hasCustom(getContext())) {
+                    openCarFilePicker();
+                    return;
+                }
+                chooseCarModel(model);
+            }
+        });
+        return card;
+    }
+
+    private void chooseCarModel(int model) {
+        if (prefs == null) return;
+        prefs.setCarModel(model);
+        refreshCarModelDesc();
+        dismissCarModelPicker();
+        if (listener != null) {
+            listener.onCarModelChanged();
+            listener.toast("车辆模型已切换：" + CAR_MODEL_NAMES[model]);
+        }
+    }
+
+    private ImageView carThumb(Context c, int res) {
+        ImageView iv = new ImageView(c);
+        iv.setImageResource(res);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        return iv;
+    }
+
+    private void dismissCarModelPicker() {
+        if (carModelOverlay == null) return;
+        ViewGroup root = (ViewGroup) carModelOverlay.getParent();
+        if (root != null) root.removeView(carModelOverlay);
+        carModelOverlay = null;
+    }
+
+    /* ==================== v1.1.2：从存储选择自定义车模图片 ==================== */
+
+    private static final String[] CAR_IMG_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp"};
+
+    private static boolean isCarImage(String name) {
+        if (name == null) return false;
+        String n = name.toLowerCase(Locale.US);
+        for (String e : CAR_IMG_EXT) {
+            if (n.endsWith(e)) return true;
+        }
+        return false;
+    }
+
+    /** 文件选择浮层（逐层浏览 + 自动扫描 U 盘/车机；点图片直接导入并应用）。 */
+    private void openCarFilePicker() {
+        dismissCarModelPicker();
+        dismissCarFilePicker();
+        final Context c = getContext();
+        carImporting = false;
+        carFileDir = null;
+        carFileToken++;
+
+        FrameLayout root = Ui.frame(c);
+        root.setBackgroundColor(0xF2080B12);
+        root.setPadding(28, 76, 28, 28 + DOCK_SPACE);
+        root.setClickable(true);
+
+        LinearLayout col = Ui.col(c);
+        root.addView(col, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        LinearLayout head = Ui.row(c);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView up = Ui.text(c, "返回上级", 13, Palette.TX, false);
+        up.setBackground(Ui.glass(12f, 0x0FFFFFFF, 0x28FFFFFF));
+        up.setPadding(14, 8, 14, 8);
+        up.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                if (carFileDir == null) return;
+                File parent = carFileDir.getParentFile();
+                if (parent != null && parent.canRead()) openCarDir(parent);
+            }
+        });
+        head.addView(up);
+
+        carFilePath = Ui.text(c, "", 14, Palette.TX, true);
+        carFilePath.setSingleLine(true);
+        carFilePath.setEllipsize(android.text.TextUtils.TruncateAt.START);
+        head.addView(carFilePath, Ui.lpm(0, LayoutParams.WRAP_CONTENT, 1f, 14, 0, 0, 0));
+
+        TextView close = Ui.text(c, "关闭", 13, Palette.TX, false);
+        close.setBackground(Ui.glass(12f, 0x0FFFFFFF, 0x28FFFFFF));
+        close.setPadding(14, 8, 14, 8);
+        close.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                dismissCarFilePicker();
+            }
+        });
+        head.addView(close);
+        col.addView(head, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        LinearLayout quick = Ui.row(c);
+        TextView scan = Ui.text(c, "自动扫描 U 盘/车机", 11, Palette.TX, true);
+        scan.setBackground(Ui.glass(999f, 0x334DA3FF, Palette.ACC));
+        scan.setPadding(14, 7, 14, 7);
+        scan.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                startCarScan();
+            }
+        });
+        quick.addView(scan, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 0, 8, 0));
+        String[][] shortcuts = {
+                {"相册", "/sdcard/Pictures"},
+                {"相机", "/sdcard/DCIM"},
+                {"下载", "/sdcard/Download"},
+                {"存储根目录", "/sdcard"},
+                {"U 盘", WallpaperPage.udiskRoot()},
+        };
+        for (String[] s : shortcuts) {
+            if (s[1] == null || !new File(s[1]).isDirectory()) continue;
+            final String dir = s[1];
+            TextView t = Ui.text(c, s[0], 11, Palette.TX, false);
+            t.setBackground(Ui.glass(999f, 0x14FFFFFF, 0x1AFFFFFF));
+            t.setPadding(14, 7, 14, 7);
+            t.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    openCarDir(new File(dir));
+                }
+            });
+            quick.addView(t, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                    0, 0, 0, 8, 0));
+        }
+        col.addView(quick, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 12, 0, 0));
+
+        TextView hint = Ui.text(c,
+                "选一张图片作为极简导航卡车模：PNG / JPG / WebP / BMP，透明背景效果最好；导入后复制到车机内部存储。",
+                11, Palette.TX, false);
+        hint.setAlpha(0.5f);
+        col.addView(hint, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 6, 0, 0));
+
+        ScrollView sv = new ScrollView(c);
+        sv.setVerticalScrollBarEnabled(false);
+        carFileList = Ui.col(c);
+        carFileList.setPadding(0, 12, 0, 24);
+        sv.addView(carFileList, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        col.addView(sv, Ui.lpm(LayoutParams.MATCH_PARENT, 0, 1f, 0, 0, 0, 0));
+
+        ViewGroup hostRoot = (host != null && host.overlayHost() != null)
+                ? host.overlayHost() : this;
+        hostRoot.addView(root, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        carFileOverlay = root;
+
+        if (hasStoragePerm()) {
+            startCarScan();
+        } else {
+            showCarPermPanel();
+            ensureCarStorage(null);
+        }
+    }
+
+    private void dismissCarFilePicker() {
+        carFileToken++;
+        carFileDir = null;
+        carPermPending = null;
+        carPermShown = false;
+        if (carFileOverlay == null) return;
+        ViewGroup p = (ViewGroup) carFileOverlay.getParent();
+        if (p != null) p.removeView(carFileOverlay);
+        carFileOverlay = null;
+        carFileList = null;
+        carFilePath = null;
+    }
+
+    /* ---------- 存储权限（与壁纸页同一套流程，各自请求码） ---------- */
+
+    private boolean hasStoragePerm() {
+        try {
+            if (Build.VERSION.SDK_INT < 23) return true;
+            Object r = getContext().getClass()
+                    .getMethod("checkSelfPermission", String.class)
+                    .invoke(getContext(), Manifest.permission.READ_EXTERNAL_STORAGE);
+            return r instanceof Integer
+                    && ((Integer) r).intValue() == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    private boolean requestStoragePermission(Activity act) {
+        if (act == null) return false;
+        try {
+            java.lang.reflect.Method m = Activity.class.getMethod("requestPermissions",
+                    String[].class, int.class);
+            m.invoke(act, new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_CAR_STORAGE);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private Activity activity() {
+        Context c = getContext();
+        while (c instanceof android.content.ContextWrapper) {
+            if (c instanceof Activity) return (Activity) c;
+            c = ((android.content.ContextWrapper) c).getBaseContext();
+        }
+        return null;
+    }
+
+    private void ensureCarStorage(Runnable then) {
+        if (hasStoragePerm()) {
+            carPermShown = false;
+            if (then != null) then.run();
+            return;
+        }
+        carPermPending = then;
+        if (requestStoragePermission(activity())) return;
+        showCarPermPanel();
+    }
+
+    /** HomeActivity 转发系统授权结果。 */
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (requestCode != REQ_CAR_STORAGE) return;
+        boolean ok = hasStoragePerm()
+                || (grantResults != null && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED);
+        if (ok) {
+            carPermShown = false;
+            Runnable r = carPermPending;
+            carPermPending = null;
+            if (r != null) r.run();
+            else if (carFileOverlay != null) startCarScan();
+        } else {
+            showCarPermPanel();
+        }
+    }
+
+    /** HomeActivity.onResume 调：从系统设置授权后返回，自动继续刚才的操作。 */
+    public void onHostResume() {
+        if (!carPermShown || carFileOverlay == null || !hasStoragePerm()) return;
+        carPermShown = false;
+        carPermPending = null;
+        if (carFileDir != null) openCarDir(carFileDir);
+        else startCarScan();
+    }
+
+    private void openAppSettings() {
+        if (listener != null) listener.toast("请在系统设置 → 应用 → NiSA桌面 中开启存储权限");
+        try {
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", getContext().getPackageName(), null));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(i);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void showCarPermPanel() {
+        if (carFileList == null) return;
+        carPermShown = true;
+        if (carFilePath != null) carFilePath.setText("需要「存储」权限");
+        carFileList.removeAllViews();
+        final Context c = getContext();
+        TextView msg = Ui.text(c,
+                "读取相册、下载、车机存储和 U 盘里的图片作为车模，需要允许 NiSA 桌面访问「存储 / 照片和媒体」。\n"
+                        + "点下面按钮授权；若系统不再弹窗，请到应用详情里手动开启后返回本页。",
+                13, Palette.TX, false);
+        msg.setAlpha(0.8f);
+        msg.setLineSpacing(0, 1.5f);
+        carFileList.addView(msg, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 16, 10, 10));
+
+        TextView grant = Ui.text(c, "授予存储权限", 14, Palette.TX, true);
+        grant.setGravity(Gravity.CENTER);
+        grant.setPadding(20, 12, 20, 12);
+        grant.setBackground(Ui.glass(13f, 0x3D4DA3FF, Palette.ACC));
+        grant.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                if (!requestStoragePermission(activity())) {
+                    openAppSettings();
+                }
+            }
+        });
+        carFileList.addView(grant, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 10, 10, 4));
+
+        TextView settings = Ui.text(c, "去系统设置授权", 13, Palette.TX, false);
+        settings.setGravity(Gravity.CENTER);
+        settings.setPadding(20, 11, 20, 11);
+        settings.setBackground(Ui.glass(12f, 0x14FFFFFF, 0x33FFFFFF));
+        settings.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                openAppSettings();
+            }
+        });
+        carFileList.addView(settings, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 4, 10, 4));
+
+        TextView recheck = Ui.text(c, "已授权，重新扫描", 13, Palette.ACC, true);
+        recheck.setGravity(Gravity.CENTER);
+        recheck.setPadding(20, 11, 20, 11);
+        recheck.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                if (!hasStoragePerm()) {
+                    if (listener != null) listener.toast("尚未获得存储权限，请点上方按钮授权");
+                    return;
+                }
+                carPermShown = false;
+                carFileDir = null;
+                startCarScan();
+            }
+        });
+        carFileList.addView(recheck, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 4, 10, 4));
+    }
+
+    /* ---------- 自动扫描 U 盘 / 车机 ---------- */
+
+    private void startCarScan() {
+        if (!hasStoragePerm()) {
+            showCarPermPanel();
+            ensureCarStorage(null);
+            return;
+        }
+        final int token = ++carFileToken;
+        carFileDir = null;
+        if (carFilePath != null) carFilePath.setText("自动扫描：U 盘 + 车机");
+        if (carFileList == null) return;
+        carFileList.removeAllViews();
+        final Context c = getContext();
+        TextView loading = Ui.text(c, "正在扫描 U 盘和车机上的图片…", 13, Palette.TX, false);
+        loading.setAlpha(0.7f);
+        carFileList.addView(loading, Ui.lpm(LayoutParams.MATCH_PARENT,
+                LayoutParams.WRAP_CONTENT, 0, 0, 16, 0, 0));
+        final Context app = c.getApplicationContext();
+        new Thread(new Runnable() {
+            public void run() {
+                final List<File> found = scanCarImages(app, token);
+                post(new Runnable() {
+                    public void run() {
+                        if (token != carFileToken || carFileOverlay == null || carFileList == null) return;
+                        showCarScanResults(found);
+                    }
+                });
+            }
+        }, "car-scan").start();
+    }
+
+    /** 扫描 U 盘 + 车机常见目录里的图片（深度/数量受限，不把整盘翻一遍）。 */
+    private List<File> scanCarImages(Context ctx, int token) {
+        LinkedHashMap<String, File> out = new LinkedHashMap<String, File>();
+        String usb = WallpaperPage.udiskRoot();
+        ArrayList<String> roots = new ArrayList<String>();
+        ArrayList<Integer> depths = new ArrayList<Integer>();
+        if (usb != null) {
+            roots.add(usb);
+            depths.add(4);
+        }
+        String[] carDirs = {"/sdcard/Pictures", "/sdcard/DCIM", "/sdcard/Download",
+                "/sdcard/Images", "/sdcard", "/mnt/sdcard/Pictures"};
+        for (String p : carDirs) {
+            if (new File(p).isDirectory() && !roots.contains(p)) {
+                roots.add(p);
+                depths.add(p.equals("/sdcard") ? 2 : 4);
+            }
+        }
+        int[] visited = {0};
+        for (int i = 0; i < roots.size() && out.size() < CAR_SCAN_MAX; i++) {
+            if (token != carFileToken) break;
+            walkCarImages(new File(roots.get(i)), 0, depths.get(i), out, usb, visited, token);
+        }
+        return new ArrayList<File>(out.values());
+    }
+
+    private void walkCarImages(File dir, int depth, int maxDepth,
+                               LinkedHashMap<String, File> out, String usb,
+                               int[] visited, int token) {
+        if (dir == null || !dir.isDirectory() || depth > maxDepth
+                || visited[0] >= CAR_SCAN_VISITED || out.size() >= CAR_SCAN_MAX) {
+            return;
+        }
+        File[] fs;
+        try {
+            fs = dir.listFiles();
+        } catch (Throwable t) {
+            return;
+        }
+        if (fs == null) return;
+        for (File f : fs) {
+            if (token != carFileToken || visited[0] >= CAR_SCAN_VISITED
+                    || out.size() >= CAR_SCAN_MAX) {
+                break;
+            }
+            String n = f.getName();
+            if (n.startsWith(".")) continue;
+            if (f.isDirectory()) {
+                if (n.equalsIgnoreCase("Android") || n.equalsIgnoreCase("LOST.DIR")
+                        || n.equalsIgnoreCase("System Volume Information")
+                        || n.equalsIgnoreCase("nisalog")) {
+                    continue;
+                }
+                walkCarImages(f, depth + 1, maxDepth, out, usb, visited, token);
+                continue;
+            }
+            visited[0]++;
+            if (!isCarImage(n)) continue;
+            long len = f.length();
+            if (len <= 0 || len > 20L * 1024 * 1024) continue;
+            String path;
+            try {
+                path = f.getCanonicalPath();
+            } catch (Throwable t) {
+                path = f.getAbsolutePath();
+            }
+            if (out.containsKey(path)) continue;
+            /* 只收能解出宽高的真实图片（过滤改后缀的假图）。 */
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            try {
+                BitmapFactory.decodeFile(path, o);
+            } catch (Throwable t) {
+                continue;
+            }
+            if (o.outWidth < 32 || o.outHeight < 32) continue;
+            out.put(path, f);
+        }
+    }
+
+    private void showCarScanResults(List<File> found) {
+        if (carFileList == null) return;
+        carFileList.removeAllViews();
+        Context c = getContext();
+        if (found.isEmpty()) {
+            if (carFilePath != null) carFilePath.setText("自动扫描：没有找到图片");
+            TextView t = Ui.text(c,
+                    "没有找到可读取的图片。\n可点上面的「相册 / 相机 / 下载 / U 盘」手动浏览。",
+                    13, Palette.TX, false);
+            t.setAlpha(0.7f);
+            t.setLineSpacing(0, 1.5f);
+            carFileList.addView(t, Ui.lpm(LayoutParams.MATCH_PARENT,
+                    LayoutParams.WRAP_CONTENT, 0, 0, 16, 0, 0));
+            return;
+        }
+        if (carFilePath != null) carFilePath.setText("找到 " + found.size() + " 张图片 · 点按即导入");
+        int perRow = 4;
+        for (int i = 0; i < found.size(); i += perRow) {
+            LinearLayout row = Ui.row(c);
+            for (int j = 0; j < perRow; j++) {
+                int k = i + j;
+                if (k < found.size()) {
+                    row.addView(carScanCell(c, found.get(k)),
+                            Ui.lpm(0, LayoutParams.WRAP_CONTENT, 1f, j == 0 ? 0 : 10, 0, 0, 10));
+                } else {
+                    row.addView(Ui.spacer(c),
+                            Ui.lpm(0, 1, 1f, j == 0 ? 0 : 10, 0, 0, 10));
+                }
+            }
+            carFileList.addView(row, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        }
+    }
+
+    private View carScanCell(Context c, final File item) {
+        final String path = item.getAbsolutePath();
+        LinearLayout cell = Ui.col(c);
+        cell.setPadding(8, 8, 8, 8);
+        cell.setBackground(Ui.glass(12f, 0x0FFFFFFF, 0x14FFFFFF));
+
+        ImageView iv = new ImageView(c);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setBackgroundColor(0x22000000);
+        iv.setPadding(4, 4, 4, 4);
+        loadCarThumb(iv, path);
+        cell.addView(iv, Ui.lp(LayoutParams.MATCH_PARENT, 120));
+
+        TextView name = Ui.text(c, item.getName(), 11, Palette.TX, false);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        cell.addView(name, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 6, 0, 0));
+        TextView meta = Ui.text(c, "点按导入", 9, Palette.ACC, true);
+        cell.addView(meta);
+
+        cell.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                importCarFrom(path);
+            }
+        });
+        return cell;
+    }
+
+    /** 缩略图后台降采样加载（目标高 ~200px），避免大图把列表拖卡。 */
+    private void loadCarThumb(final ImageView iv, final String path) {
+        iv.setTag(path);
+        CAR_THUMBS.execute(new Runnable() {
+            public void run() {
+                BitmapFactory.Options b = new BitmapFactory.Options();
+                b.inJustDecodeBounds = true;
+                try {
+                    BitmapFactory.decodeFile(path, b);
+                } catch (Throwable ignored) {
+                }
+                int s = 1;
+                int max = Math.max(b.outWidth, b.outHeight);
+                while (max / s > 400) s *= 2;
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inSampleSize = s;
+                android.graphics.Bitmap bmp = null;
+                try {
+                    bmp = BitmapFactory.decodeFile(path, o);
+                } catch (Throwable ignored) {
+                }
+                final android.graphics.Bitmap result = bmp;
+                post(new Runnable() {
+                    public void run() {
+                        if (result != null && path.equals(iv.getTag())) iv.setImageBitmap(result);
+                    }
+                });
+            }
+        });
+    }
+
+    /* ---------- 目录浏览（手动换目录） ---------- */
+
+    private void openCarDir(final File dir) {
+        if (dir == null || !dir.isDirectory()) return;
+        if (!hasStoragePerm()) {
+            ensureCarStorage(new Runnable() {
+                public void run() {
+                    openCarDir(dir);
+                }
+            });
+            return;
+        }
+        carPermShown = false;
+        carFileToken++;
+        carFileDir = dir;
+        if (carFilePath != null) carFilePath.setText(dir.getAbsolutePath());
+        if (carFileList == null) return;
+        carFileList.removeAllViews();
+        Context c = getContext();
+
+        File[] fs = dir.listFiles();
+        if (fs == null) {
+            carFileList.addView(Ui.text(c, "无法读取该目录（存储权限不足或目录不可访问）",
+                            13, Palette.TX, false),
+                    Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 16, 0, 0));
+            return;
+        }
+        List<File> dirs = new ArrayList<File>();
+        List<File> imgs = new ArrayList<File>();
+        int shown = 0;
+        for (File f : fs) {
+            String n = f.getName();
+            if (n.startsWith(".")) continue;
+            if (f.isDirectory()) {
+                dirs.add(f);
+            } else if (isCarImage(n) && shown < 300) {
+                imgs.add(f);
+                shown++;
+            }
+        }
+        Comparator<File> byName = new Comparator<File>() {
+            public int compare(File a, File b) {
+                return a.getName().compareToIgnoreCase(b.getName());
+            }
+        };
+        Collections.sort(dirs, byName);
+        Collections.sort(imgs, byName);
+
+        if (dirs.isEmpty() && imgs.isEmpty()) {
+            carFileList.addView(Ui.text(c, "此目录没有图片，可用「返回上级」换目录",
+                            13, Palette.TX, false),
+                    Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 16, 0, 0));
+            return;
+        }
+        for (final File d : dirs) {
+            LinearLayout row = Ui.row(c);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackground(Ui.glass(12f, 0x0FFFFFFF, 0x14FFFFFF));
+            row.setPadding(16, 11, 16, 11);
+            row.addView(Ui.icon(c, IconPaths.FOLDER, 18, Palette.TX),
+                    Ui.lpm(18, 18, 0, 0, 0, 10, 0));
+            row.addView(Ui.text(c, d.getName(), 13, Palette.TX, false));
+            row.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    openCarDir(d);
+                }
+            });
+            carFileList.addView(row, Ui.lpm(LayoutParams.MATCH_PARENT,
+                    LayoutParams.WRAP_CONTENT, 0, 6, 4, 0, 0));
+        }
+        for (final File f : imgs) {
+            LinearLayout row = Ui.row(c);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(12, 8, 12, 8);
+            row.setBackground(Ui.glass(12f, 0x0FFFFFFF, 0x14FFFFFF));
+
+            ImageView iv = new ImageView(c);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            iv.setBackgroundColor(0x22000000);
+            loadCarThumb(iv, f.getAbsolutePath());
+            row.addView(iv, Ui.lp(84, 52));
+
+            TextView name = Ui.text(c, f.getName(), 13, Palette.TX, false);
+            name.setSingleLine(true);
+            name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            row.addView(name, Ui.lpm(0, LayoutParams.WRAP_CONTENT, 1f, 12, 0, 0, 0));
+            row.addView(Ui.text(c, "点按导入", 11, Palette.ACC, true));
+            final String path = f.getAbsolutePath();
+            row.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    importCarFrom(path);
+                }
+            });
+            carFileList.addView(row, Ui.lpm(LayoutParams.MATCH_PARENT,
+                    LayoutParams.WRAP_CONTENT, 0, 6, 4, 0, 0));
+        }
+    }
+
+    /* ---------- 导入并应用 ---------- */
+
+    private void importCarFrom(final String path) {
+        if (carImporting) {
+            if (listener != null) listener.toast("正在导入，请稍等");
+            return;
+        }
+        carImporting = true;
+        final Context app = getContext().getApplicationContext();
+        if (listener != null) listener.toast("正在导入车模…");
+        new Thread(new Runnable() {
+            public void run() {
+                final File out = CarModelStore.importImage(app, path);
+                post(new Runnable() {
+                    public void run() {
+                        carImporting = false;
+                        if (out == null) {
+                            if (listener != null) {
+                                listener.toast("导入失败：图片无法读取或写入车机存储");
+                            }
+                            return;
+                        }
+                        dismissCarFilePicker();
+                        if (prefs != null) prefs.setCarModel(Prefs.CAR_CUSTOM);
+                        refreshCarModelDesc();
+                        if (listener != null) {
+                            listener.onCarModelChanged();
+                            listener.toast("自定义车模已导入并应用");
+                        }
+                        showCarModelPicker();
+                    }
+                });
+            }
+        }, "car-import").start();
     }
 
     /** v1.0.2 第 6 项：「锁定当前主页」行。开关同 rowToggle，但副文字要跟着主页变。 */
@@ -1286,6 +2188,9 @@ public class SettingsPage extends Page {
     /** 离开页面时收起浮层（城市选择 / 网络诊断）。 */
     public void dismissOverlays() {
         dismissChangelog();
+        dismissAmapPicker();
+        dismissCarModelPicker();
+        dismissCarFilePicker();
         if (cityOverlay != null) cityOverlay.setVisibility(GONE);
         if (diagOverlay != null) {
             ViewGroup p = (ViewGroup) diagOverlay.getParent();
@@ -1320,6 +2225,7 @@ public class SettingsPage extends Page {
         setToggleState(switches[5], p.getUsbShuffle());
         setToggleState(switches[6], p.getNaviVoiceVolumeFollow());
         refreshAmapPkgDesc();
+        refreshCarModelDesc();
         refreshSwatches();
         refreshCityChips();
     }

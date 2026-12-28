@@ -82,6 +82,11 @@ public class MinimNavCard extends RoundedCard {
     private int lastTmcHash = Integer.MIN_VALUE;
     private int lastArrowRes = Integer.MIN_VALUE;
 
+    /** v1.1.1：设置页切换车辆模型后刷新车模图片。 */
+    public void refreshCarModel() {
+        if (car != null) car.reload();
+    }
+
     public MinimNavCard(Context c) {
         super(c);
         /* 卡底：垂直渐变（昼 210,221,239→244,246,248 / 夜 42,60,89→40,50,69） */

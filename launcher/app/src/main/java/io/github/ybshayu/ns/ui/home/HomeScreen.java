@@ -328,6 +328,11 @@ public class HomeScreen extends FrameLayout {
         pageMinim.refreshApps();
     }
 
+    /** v1.1.1：设置页切换车辆模型后刷新极简页车模。 */
+    public void refreshMinimCarModel() {
+        if (pageMinim != null) pageMinim.refreshCarModel();
+    }
+
     /** 昼夜切换后重刷极简页（MinimSkin 色值在构造期读取，需要重建）。 */
     public void refreshMinimTheme() {
         pageMinim.rebuild();

@@ -387,6 +387,24 @@ public final class Prefs {
         sp.edit().putBoolean(K_MINIM_GLASS, on).apply();
     }
 
+    /* ---------- v1.1.1：极简页车辆模型 ---------- */
+    private static final String K_CAR_MODEL = "carModel";
+
+    /** 0 = 随昼夜（昼白 / 夜亮灯），1 = 固定白色，2 = 固定夜间亮灯，3 = 自定义（存储导入）。 */
+    public static final int CAR_AUTO = 0;
+    public static final int CAR_WHITE = 1;
+    public static final int CAR_NIGHT = 2;
+    public static final int CAR_CUSTOM = 3;
+
+    public int getCarModel() {
+        int m = sp.getInt(K_CAR_MODEL, CAR_AUTO);
+        return (m < CAR_AUTO || m > CAR_CUSTOM) ? CAR_AUTO : m;
+    }
+
+    public void setCarModel(int model) {
+        sp.edit().putInt(K_CAR_MODEL, model).apply();
+    }
+
     /* ---------- 天气（高德官网接口，见 WeatherProvider） ---------- */
     private static final String K_WEA_MANUAL_ADCODE = "weaManualAdcode";
     private static final String K_WEA_MANUAL_NAME = "weaManualName";

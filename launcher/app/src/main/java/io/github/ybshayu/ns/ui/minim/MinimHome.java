@@ -235,6 +235,11 @@ public class MinimHome extends FrameLayout {
         refreshHomeLock();
     }
 
+    /** v1.1.1：设置页切换车辆模型后刷新极简导航卡车模。 */
+    public void refreshCarModel() {
+        if (navCard != null) navCard.refreshCarModel();
+    }
+
     /** 页面重新可见时调用：极简页在 INVISIBLE 期间不会重建应用网格。 */
     public void onShown() {
         refreshHomeLock();

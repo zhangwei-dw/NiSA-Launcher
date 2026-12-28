@@ -518,6 +518,9 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         if (pages[PAGE_WALLPAPER] instanceof WallpaperPage) {
             ((WallpaperPage) pages[PAGE_WALLPAPER]).onHostResume();
         }
+        if (pages[PAGE_SETTINGS] instanceof SettingsPage) {
+            ((SettingsPage) pages[PAGE_SETTINGS]).onHostResume();
+        }
         refresh();
         main.removeCallbacks(tick);
         main.post(tick);
@@ -546,6 +549,10 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         if (pages == null) return;
         if (pages[PAGE_WALLPAPER] instanceof WallpaperPage) {
             ((WallpaperPage) pages[PAGE_WALLPAPER]).onRequestPermissionsResult(
+                    requestCode, permissions, grantResults);
+        }
+        if (pages[PAGE_SETTINGS] instanceof SettingsPage) {
+            ((SettingsPage) pages[PAGE_SETTINGS]).onRequestPermissionsResult(
                     requestCode, permissions, grantResults);
         }
     }
@@ -908,6 +915,11 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
             /** v2.9.9：极简页毛玻璃开关，立即重画三张卡。 */
             public void onMinimGlassChanged() {
                 if (home != null) home.refreshMinimGlass();
+            }
+
+            /** v1.1.1：车辆模型切换，立即换掉极简导航卡的车模图片。 */
+            public void onCarModelChanged() {
+                if (home != null) home.refreshMinimCarModel();
             }
 
             public void onOpenPage(int which) {
