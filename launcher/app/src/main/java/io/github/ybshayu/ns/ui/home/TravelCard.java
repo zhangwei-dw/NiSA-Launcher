@@ -159,7 +159,7 @@ public class TravelCard extends FrameLayout {
         /* 没有可用数据 */
         weatherBox.setVisibility(GONE);
         weatherHint.setVisibility(VISIBLE);
-        weatherHint.setText(w.loading ? "天气获取中…" : "暂无天气 · 点此重试");
+        weatherHint.setText(w.unavailableHint());
     }
 
     /** "2026-10-14 19:20:00" → "19:20 更新"。 */

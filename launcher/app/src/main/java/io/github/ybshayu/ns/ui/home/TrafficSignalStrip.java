@@ -11,6 +11,7 @@ import android.view.View;
 import io.github.ybshayu.ns.data.DataHub;
 import io.github.ybshayu.ns.data.TrafficSignal;
 import io.github.ybshayu.ns.preview.TrafficReplay;
+import io.github.ybshayu.ns.ui.LaneStripView;
 import io.github.ybshayu.ns.ui.Palette;
 
 public class TrafficSignalStrip extends View {
@@ -20,6 +21,9 @@ public class TrafficSignalStrip extends View {
     private final Path arrow = new Path();
     private TrafficSignal[] signals = TrafficSignal.EMPTY;
     private int navigationDirection;
+    private boolean cruise;
+    private String lastDisplay;
+    private long lastDisplayAt;
     private boolean customColors;
     private int backgroundColor, borderColor, textColor, secondaryColor, emphasisColor;
 
@@ -43,20 +47,10 @@ public class TrafficSignalStrip extends View {
     public void update(DataHub hub) {
         TrafficSignal[] preview = TrafficReplay.signalSnapshot(hub);
         if (preview != null) {
+            setCruise(false);
             DataHub.Guide guide = hub.guide;
             int icon = guide.newIcon >= 0 ? guide.newIcon : guide.icon;
             setSignals(preview, hub.navigating()
-                    ? TrafficSignal.navigationDirection(icon) : TrafficSignal.UNKNOWN);
-            return;
-        }
-        /* v2.9.19：巡航补丁 lightsData 多方向灯组优先于扁平单灯。
-         * hub.trafficSignals() 已按本地时间推算秒数，1 秒 tick 自然刷新，
-         * setSignals() 自带去重，不会每秒重绘。 */
-        TrafficSignal[] pack = hub.trafficSignals();
-        if (pack.length > 0) {
-            DataHub.Guide guide = hub.guide;
-            int icon = guide.newIcon >= 0 ? guide.newIcon : guide.icon;
-            setSignals(pack, hub.navigating()
                     ? TrafficSignal.navigationDirection(icon) : TrafficSignal.UNKNOWN);
             return;
         }
@@ -67,10 +61,20 @@ public class TrafficSignalStrip extends View {
             }
             DataHub.Guide guide = hub.guide;
             int icon = guide.newIcon >= 0 ? guide.newIcon : guide.icon;
-            int direction = hub.navigating() && guide.icon != 15
+            /* v3.6.0：巡航态也带方向。
+             *
+             * 旧代码只在 navigating() 时把转向图标翻成方向，巡航时一律 UNKNOWN，
+             * 于是同一条灯在导航里带箭头、在巡航里变成无名圆点。
+             *
+             * 这里改成「引导帧新鲜就用它的转向图标」——有路线时高德照样在推
+             * 10001（实测每分钟 48~60 帧），图标字段一样可用，所以巡航也能
+             * 显示方向。**不用 60073 的 dir 字段**：六份日志交叉统计里
+             * dir=4 在左转(807)、右转(476)、直行(133) 下都出现过，语义未证实，
+             * 拿它当方向会把右转画成直行。 */
+            int direction = guide.fresh() && guide.icon > 0 && guide.icon != 15
                     ? TrafficSignal.navigationDirection(icon) : TrafficSignal.UNKNOWN;
-            setSignals(new TrafficSignal[]{new TrafficSignal(TrafficSignal.UNKNOWN,
-                    hub.tl.status, hub.tl.leftNow())}, direction);
+            setCruise(hub.cruising());
+            setSignals(hub.trafficSignals(), direction);
         }
     }
 
@@ -103,9 +107,16 @@ public class TrafficSignalStrip extends View {
         invalidate();
     }
 
+    private void setCruise(boolean value) {
+        if (cruise == value) return;
+        cruise = value;
+        invalidate();
+    }
+
     public void hide() {
         if (signals.length == 0 && getVisibility() == GONE) return;
         signals = TrafficSignal.EMPTY;
+        cruise = false;
         setVisibility(GONE);
         setContentDescription(null);
         invalidate();
@@ -113,6 +124,31 @@ public class TrafficSignalStrip extends View {
 
     public boolean isVisible() {
         return signals.length > 0;
+    }
+
+    public int getSignalCount() {
+        return signals.length;
+    }
+
+    public void logDisplay(DataHub hub, String page, boolean enabled, LaneStripView lanes) {
+        if (hub == null || !hub.loggingEnabled() || getWindowVisibility() != VISIBLE) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        int lamps = isShown() && getGlobalVisibleRect(new android.graphics.Rect()) ? getSignalCount() : 0;
+        int laneCount = lanes.isShown() && lanes.getGlobalVisibleRect(new android.graphics.Rect())
+                ? lanes.getLaneCount() : 0;
+        String display = "主页=" + page + " 导航开关=" + enabled + " 灯数=" + lamps
+                + " 车道数=" + laneCount + (lamps > 0 ? " 灯=" + getContentDescription() : "")
+                + (laneCount > 0 ? " 车道=" + lanes.getContentDescription() : "");
+        if (display.equals(lastDisplay) && now - lastDisplayAt < 60000) return;
+        hub.logPublic("NAV_DRAW", display);
+        lastDisplay = display;
+        lastDisplayAt = now;
+    }
+
+    @Override
+    protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        lastDisplay = null;
     }
 
     @Override
@@ -125,14 +161,16 @@ public class TrafficSignalStrip extends View {
         int accent = customColors ? emphasisColor : Palette.ACC;
         float padding = height * 0.075f;
         float gap = height * 0.085f;
-        float tileWidth = (width - padding * 2 - gap * (signals.length - 1)) / signals.length;
+        float badgeWidth = cruise ? height * 0.56f : 0f;
+        float contentWidth = width - padding * 2 - (cruise ? badgeWidth + gap : 0f);
+        float tileWidth = (contentWidth - gap * (signals.length - 1)) / signals.length;
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(customColors ? backgroundColor : Palette.card());
         bounds.set(0, 0, width, height);
         canvas.drawRoundRect(bounds, height * 0.2f, height * 0.2f, paint);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(Math.max(1f, height * 0.014f));
-        paint.setColor(customColors ? borderColor : Palette.cardBd());
+        paint.setColor(customColors ? borderColor : Palette.CARD_BD);
         bounds.inset(paint.getStrokeWidth() * 0.5f, paint.getStrokeWidth() * 0.5f);
         canvas.drawRoundRect(bounds, height * 0.2f, height * 0.2f, paint);
         for (int index = 0; index < signals.length; index++) {
@@ -152,6 +190,15 @@ public class TrafficSignalStrip extends View {
             paint.setStyle(Paint.Style.FILL);
             if (signals.length == 1) drawSingle(canvas, signal, active, foreground, secondary, accent, height);
             else drawGrouped(canvas, signal, active, foreground, secondary, accent, height);
+        }
+        if (cruise) {
+            float right = width - padding;
+            badge.set(right - badgeWidth, height * 0.34f, right, height * 0.66f);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Palette.alpha(secondary, 0x2A));
+            canvas.drawRoundRect(badge, height * 0.05f, height * 0.05f, paint);
+            drawText(canvas, "巡航", badge.centerX(), badge.centerY(), height * 0.20f,
+                    badgeWidth - padding, secondary, false);
         }
     }
 

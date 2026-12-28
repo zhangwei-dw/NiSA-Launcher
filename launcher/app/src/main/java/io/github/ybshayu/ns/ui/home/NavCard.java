@@ -10,6 +10,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import io.github.ybshayu.ns.data.DataHub;
+import io.github.ybshayu.ns.data.TrafficSignal;
 import io.github.ybshayu.ns.ui.IconAssets;
 import io.github.ybshayu.ns.ui.IconPaths;
 import io.github.ybshayu.ns.ui.IconView;
@@ -377,18 +378,18 @@ public class NavCard extends FrameLayout {
     /* ---------- 红绿灯（10s 无帧隐藏 + 灯灭后 8s 冷却） ---------- */
 
     private void updateTrafficLight(DataHub hub) {
-        DataHub.TrafficLight tl = hub.tl;
-        /* v2.1.6：判据收到 DataHub.tlVisible()，与另两个主页同一份。 */
-        if (!hub.tlVisible()) {
+        TrafficSignal[] signals = hub.tlVisible() ? hub.trafficSignals() : TrafficSignal.EMPTY;
+        if (signals.length == 0) {
             tlGroup.setVisibility(GONE);
             return;
         }
-        boolean red = tl.status == 1;
+        TrafficSignal signal = signals[0];
+        boolean red = signal.status == 1;
         tlGroup.setVisibility(VISIBLE);
-        Ui.setText(tlSec, String.valueOf(Math.max(0, tl.leftNow())));
+        Ui.setText(tlSec, signal.seconds < 0 ? "—" : String.valueOf(signal.seconds));
         Ui.setText(tlTxt, red ? "秒 · 红灯" : "秒 · 绿灯");
-        if (lastTlStatus != tl.status) {
-            lastTlStatus = tl.status;
+        if (lastTlStatus != signal.status) {
+            lastTlStatus = signal.status;
             tlLamp.setBackground(Ui.oval(red ? Palette.RED : Palette.GRN2, 0));
         }
     }

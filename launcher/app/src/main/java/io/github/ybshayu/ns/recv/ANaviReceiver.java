@@ -5,9 +5,6 @@ import android.content.Context;
 import android.content.Intent;
 
 import io.github.ybshayu.ns.data.DataHub;
-import io.github.ybshayu.ns.data.TrafficSignal;
-
-import java.util.ArrayList;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -37,25 +34,23 @@ public class ANaviReceiver extends BroadcastReceiver {
     private static final int KEY_TMC = 13011;
     // v2.6.0 (verified in the 0910/0911 real-car probe logs):
     // 60021 cruise road name {curRoadName} - pushed while cruising only
-    // 10019 Amap state machine {EXTRA_STATE} - 40 = cruising, 15 = navigating
+    // 10019 EXTRA_STATE: 8/9 guide, 10/12 simulation, 13/14 TTS, 40 alive.
     private static final int KEY_CRUISE_ROAD = 60021;
     private static final int KEY_AMAP_STATE = 10019;
+    private static final int KEY_VEHICLE_REQUEST = 10016;
+    private static final int KEY_DAY_NIGHT_REQUEST = 60020;
 
     private final DataHub hub;
-
-    // v3.5.4: raw-frame sampling. The parsed fields are only as good as the
-    // guessed field names - the 60073 "dir" semantics are STILL unproven and
-    // the 13012 disabled-frame shape is unknown, so both payloads land in the
-    // log (throttled) for debugging.
-    private long lastTlRawAt, lastLaneRawAt;
-    /** v2.9.19：巡航补丁灯组清空日志节流（5 秒），避免过路口时刷屏。 */
-    private long lastPackLogAt;
 
     public ANaviReceiver(DataHub hub) {
         this.hub = hub;
     }
 
     private static String dumpExtras(Intent it) {
+        return dumpExtras(it, 80);
+    }
+
+    private static String dumpExtras(Intent it, int cap) {
         try {
             android.os.Bundle b = it.getExtras();
             if (b == null) return "null";
@@ -63,7 +58,7 @@ public class ANaviReceiver extends BroadcastReceiver {
             for (String k : b.keySet()) {
                 if (sb.length() > 0) sb.append(' ');
                 String s = String.valueOf(b.get(k));
-                if (s.length() > 80) s = s.substring(0, 80) + "..";
+                if (s.length() > cap) s = s.substring(0, cap) + "..";
                 sb.append(k).append('=').append(s);
             }
             return sb.toString();
@@ -74,46 +69,43 @@ public class ANaviReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (intent == null) return;
-        int keyType = intent.getIntExtra("KEY_TYPE", -1);
-        hub.countKeyType(keyType);   // 60s histogram in FlightLog
-        if (keyType == KEY_TRAFFIC_LIGHT) {
-            // v3.5.4: raw 60073 sample (max once per 5 s - the frame itself
-            // arrives at most ~13/min) for the dir-semantics evidence drive
-            long now = android.os.SystemClock.elapsedRealtime();
-            if (now - lastTlRawAt > 5000) {
-                lastTlRawAt = now;
-                hub.logPublic("TL", "原始 " + dumpExtras(intent));
+        if (intent == null || !ACTION.equals(intent.getAction())) return;
+        int keyType = intExtra(intent, "KEY_TYPE", -1);
+        if (keyType <= 0) return;
+        hub.onAmapFrameReceived(keyType == KEY_DAY_NIGHT_REQUEST);
+        hub.countKeyType(keyType);
+        String testSession = textExtra(intent, "NISA_TEST_SESSION");
+        if (testSession != null) hub.logPublic("TEST", "回放测试=" + testSession + " KEY_TYPE=" + keyType);
+        if (keyType == KEY_VEHICLE_REQUEST) {
+            // 只有明确的类型 0 查询大灯。类型 1 询问的是另一项车辆状态。
+            double type = doubleExtra(intent, "EXTRA_TYPE", -1);
+            hub.logPublic("DN", "车辆状态查询 10016 EXTRA_TYPE=" + type);
+            if (type == 0) hub.onAmapHeadlightRequest();
+        } else if (keyType == KEY_TRAFFIC_LIGHT) {
+            if (hub.loggingEnabled()) {
+                hub.logPublic("TL", "原始 " + dumpExtras(intent, 4096));
             }
-            /* v2.9.19：巡航补丁多方向灯组。
-             * 「已导入巡航补丁」的高德在 60073 里额外带 lightsData(JSON) /
-             * lightsCount，空灯组时带 clearLights / EXTRA_CLEAR_LIGHTS；
-             * 分支语义与 v1.0.4 逐条比对后原样恢复（见 cameraStatus / parseLights）。
-             * 非补丁包（lightsCount 缺失 = -1）继续走原来的扁平单灯链路，行为不变。 */
-            TrafficSignal[] pack = parseLights(intent.getStringExtra("lightsData"));
-            boolean clear = intent.getBooleanExtra("clearLights", false)
-                    || intent.getBooleanExtra("EXTRA_CLEAR_LIGHTS", false);
-            int count = intExtra(intent, "lightsCount", -1);
-            if (!clear && (count != 0 || pack.length > 0)) {
-                if (pack.length > 0) {
-                    hub.updateTrafficLights(pack, intExtra(intent, "waitRound", 0));
-                } else {
-                    /* v3.3.3 tolerant extras；补丁包的扁平 status 也是相机编码。 */
-                    int status = intExtra(intent, "trafficLightStatus", -1);
-                    if (count >= 0) status = cameraStatus(status);
-                    hub.updateTrafficLight(status,
-                            intExtra(intent, "redLightCountDownSeconds", 0),
-                            intExtra(intent, "greenLightLastSecond", 0),
-                            intExtra(intent, "dir", 0),
-                            intExtra(intent, "waitRound", 0));
-                }
+            /* v3.10.0：补丁帧的 CameraLightInfo 语义（0=红、1/2=绿，dir=1/2/3）
+             * 和原厂导航帧（1=红、4=绿）不同，必须先分流；否则会把补丁绿灯当红灯，
+             * 并把补丁红灯（0）当成无效帧丢掉。 */
+            if (DataHub.isPatchedFrame(intent)) {
+                hub.updatePatchedTrafficLight(intent);
             } else {
-                if (now - lastPackLogAt > 5000L) {
-                    lastPackLogAt = now;
-                    hub.logPublic("TL", "巡航补丁：清空灯组");
+                // v3.3.3: tolerant extras. getIntExtra returned the default
+                // (-1 = "no light") whenever the value arrived as a string, which
+                // actively blanked a lamp we already knew about.
+                int status = intExtra(intent, "trafficLightStatus", Integer.MIN_VALUE);
+                if (status == Integer.MIN_VALUE) {
+                    hub.logPublic("TL", "标准单灯缺少有效状态");
+                    return;
                 }
-                hub.updateTrafficLights(TrafficSignal.EMPTY, 0);
+                hub.updateTrafficLight(status,
+                        intExtra(intent, "redLightCountDownSeconds", 0),
+                        intExtra(intent, "greenLightLastSecond", 0),
+                        intExtra(intent, "dir", 0),
+                        intExtra(intent, "waitRound", 0));
             }
+            hub.notePatchedFrame(intent);
         } else if (keyType == KEY_GUIDE) {
             // v3.3.3: this Amap build delivers the usable distance in
             // SEG_REMAIN_DIS - NEXT_SEG_REMAIN_DIS stays 0 for the whole first
@@ -138,9 +130,9 @@ public class ANaviReceiver extends BroadcastReceiver {
                 hub.updateCarPosition(carLat, carLon);
             }
             hub.updateGuide(
-                    intent.getStringExtra("CUR_ROAD_NAME"),
-                    intent.getStringExtra("NEXT_ROAD_NAME"),
-                    intent.getStringExtra("NEXT_NEXT_ROAD_NAME"),
+                    textExtra(intent, "CUR_ROAD_NAME"),
+                    textExtra(intent, "NEXT_ROAD_NAME"),
+                    textExtra(intent, "NEXT_NEXT_ROAD_NAME"),
                     icon,
                     newIcon,
                     intExtra(intent, "NEXT_NEXT_TURN_ICON", -1),
@@ -158,109 +150,56 @@ public class ANaviReceiver extends BroadcastReceiver {
                     intExtra(intent, "ROUTE_ALL_TIME", -1),
                     intExtra(intent, "ROUNG_ABOUT_NUM", 0));
         } else if (keyType == KEY_LANE) {
-            // v3.5.4: raw 13012 sample (max once per 10 s) - shows what the
-            // disabled/invalid frames really look like
-            long now = android.os.SystemClock.elapsedRealtime();
-            if (now - lastLaneRawAt > 10000) {
-                lastLaneRawAt = now;
-                String laneJson = intent.getStringExtra("EXTRA_DRIVE_WAY");
+            String laneJson = textExtra(intent, "EXTRA_DRIVE_WAY");
+            if (hub.loggingEnabled()) {
                 hub.logPublic("LANE", "原始 " + (laneJson == null ? "null"
-                        : laneJson.length() > 400 ? laneJson.substring(0, 400) + ".."
-                        : laneJson));
+                        : laneJson.length() > 8192 ? laneJson.substring(0, 8192)
+                                + " [截断，原始字符数=" + laneJson.length() + "]" : laneJson));
             }
-            parseLanes(intent.getStringExtra("EXTRA_DRIVE_WAY"));
+            parseLanes(laneJson);
         } else if (keyType == KEY_TMC) {
-            parseTmc(intent.getStringExtra("EXTRA_TMC_SEGMENT"));
+            parseTmc(textExtra(intent, "EXTRA_TMC_SEGMENT"));
         } else if (keyType == KEY_CRUISE_ROAD) {
-            hub.updateCruiseRoad(intent.getStringExtra("curRoadName"));
+            hub.updateCruiseRoad(textExtra(intent, "curRoadName"));
         } else if (keyType == KEY_AMAP_STATE) {
-            hub.updateAmapState(intExtra(intent, "EXTRA_STATE", -1));
+            int state = intExtra(intent, "EXTRA_STATE", -1);
+            if (state == 201 || intent.hasExtra("EXTRA_SETTING_RESULT_BACKGROUND_DOG")) {
+                hub.logPublic("AMAP_SETTING", "高德播报开关回复 " + dumpExtras(intent));
+            } else if (state >= 0) {
+                hub.updateAmapState(state);
+            }
         }
     }
 
     // ---------------------------------------------------------------- extras
 
-    /** v3.3.3: extras arrive as int, string or float depending on the build. */
-    private static int intExtra(Intent it, String key, int def) {
+    private static Object extra(Intent intent, String key) {
         try {
-            return it.getIntExtra(key, def);
-        } catch (Throwable t) {
-            return numExtra(it, key, def);
+            android.os.Bundle extras = intent.getExtras();
+            return extras == null ? null : extras.get(key);
+        } catch (RuntimeException failure) {
+            return null;
         }
     }
 
-    private static int numExtra(Intent it, String key, int def) {
-        try {
-            String s = it.getStringExtra(key);
-            if (s != null) return (int) Float.parseFloat(s.trim());
-        } catch (Throwable ignored) {
-        }
-        return def;
+    private static String textExtra(Intent intent, String key) {
+        Object value = extra(intent, key);
+        return value instanceof String ? (String) value : null;
     }
 
-    /** v1.9.30: double extras (CAR_LATITUDE/CAR_LONGITUDE) - string/double/float/int tolerant. */
-    private static double doubleExtra(Intent it, String key, double def) {
-        /* 先试字符串：getDoubleExtra 遇到字符串 extra 会直接返回默认值而不抛异常，
-         * 如果放在前面，字符串分支就永远走不到。 */
-        try {
-            String s = it.getStringExtra(key);
-            if (s != null) return Double.parseDouble(s.trim());
-        } catch (Throwable ignored) {
-        }
-        try {
-            return it.getDoubleExtra(key, def);
-        } catch (Throwable ignored) {
-        }
-        try {
-            return it.getFloatExtra(key, (float) def);
-        } catch (Throwable ignored) {
-        }
-        try {
-            return it.getIntExtra(key, (int) def);
-        } catch (Throwable ignored) {
-        }
-        return def;
+    public static int intExtra(Intent intent, String key, int fallback) {
+        double number = doubleExtra(intent, key, Double.NaN);
+        return number >= Integer.MIN_VALUE && number <= Integer.MAX_VALUE ? (int) number : fallback;
     }
 
-    // ------------------------------------------------- v2.9.19 巡航补丁灯组
-
-    /**
-     * 巡航补丁的相机灯态编码 → 桌面统一灯态（1 红 / 4 绿）。
-     * 0=红，1/2=绿，其余原样透传（例如 -1 无效、原生 4 绿）。
-     * 与 v1.0.4 反编译结果逐分支一致。
-     */
-    private static int cameraStatus(int status) {
-        if (status == 0) return 1;
-        if (status == 1 || status == 2) return 4;
-        return status;
-    }
-
-    /**
-     * lightsData JSON：[{"status":0,"countdown":17,"dir":1,"waitNum":0,"showType":0}, ...]
-     * dir: 1 左转 / 2 直行 / 3 右转，其余 = 未知（会被 visible() 过滤）。
-     * countdown<=0 记 -1（秒数未提供，valid() 仍保留灯态）。
-     */
-    private static TrafficSignal[] parseLights(String json) {
-        if (json == null || json.length() == 0) return TrafficSignal.EMPTY;
+    private static double doubleExtra(Intent intent, String key, double fallback) {
+        Object value = extra(intent, key);
+        if (value instanceof Number) return ((Number) value).doubleValue();
+        if (!(value instanceof String)) return fallback;
         try {
-            JSONArray arr = new JSONArray(json);
-            ArrayList<TrafficSignal> out = new ArrayList<TrafficSignal>(arr.length());
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                int dir = o.optInt("dir", 0);
-                int direction = dir == 1 ? TrafficSignal.LEFT
-                        : dir == 2 ? TrafficSignal.STRAIGHT
-                        : dir == 3 ? TrafficSignal.RIGHT : TrafficSignal.UNKNOWN;
-                int sec = o.optInt("countdown", -1);
-                TrafficSignal s = new TrafficSignal(direction,
-                        cameraStatus(o.optInt("status", -1)), sec > 0 ? sec : -1);
-                if (s.valid()) out.add(s);
-            }
-            return out.toArray(new TrafficSignal[out.size()]);
-        } catch (Throwable t) {
-            android.util.Log.w("ANavi", "lights parse: " + t);
-            return TrafficSignal.EMPTY;
+            return Double.parseDouble(((String) value).trim());
+        } catch (NumberFormatException invalid) {
+            return fallback;
         }
     }
 
@@ -341,16 +280,15 @@ public class ANaviReceiver extends BroadcastReceiver {
     }
 
     private void parseLanes(String json) {
-        if (json == null) return;
+        if (json == null) {
+            hub.noteLaneFrame("缺少数据", 0);
+            return;
+        }
         try {
             JSONObject root = new JSONObject(json);
-            // v2.6.0 (DUOGU parity): the payload carries a master switch.
-            // v3.5.4: a disabled frame no longer wipes the bar - real-car
-            // log-20260916 shows valid/disabled frames alternating every
-            // 20~60 s, and wiping on each disabled frame is what made the
-            // lane card blink away. The 120 s freshness gate in HomeActivity
-            // is the single place that hides the card.
+            // DataHub debounces short gaps and expires the bar if disabled persists.
             if (!root.optBoolean("drive_way_enabled", true)) {
+                hub.noteLaneFrame("未启用", 0);
                 return;
             }
             JSONArray arr = root.getJSONArray("drive_way_info");
@@ -378,8 +316,11 @@ public class ANaviReceiver extends BroadcastReceiver {
                     return a.number - b.number;
                 }
             });
+            hub.noteLaneFrame(lanes.length == 0 ? "清除" : "有效", lanes.length);
             hub.updateLanes(lanes);
         } catch (Throwable t) {
+            hub.noteLaneFrame("解析失败", 0);
+            hub.logPublic("LANE", "解析失败 " + t);
             android.util.Log.w("ANavi", "lane parse: " + t);
         }
     }

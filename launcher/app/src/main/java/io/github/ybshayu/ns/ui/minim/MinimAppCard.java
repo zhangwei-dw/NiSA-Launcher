@@ -102,7 +102,7 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
                 new int[]{MinimSkin.glassTintTop(), MinimSkin.glassTintBottom()}));
 
         LinearLayout col = Ui.col(c);
-        col.setPadding(20, 16, 20, 12);
+        col.setPadding(20, 12, 20, 12);
         addView(col, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         /* ---- 上半：时间在上、天气在下，两块各自撑满（v1.9.27） ---- */
@@ -128,8 +128,7 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
         location.setMaxWidth(100);
         dateRow.addView(location, Ui.lpm(LayoutParams.WRAP_CONTENT,
                 LayoutParams.WRAP_CONTENT, 0, 10, 0, 0, 0));
-        timeBlock.addView(dateRow, Ui.lpm(LayoutParams.WRAP_CONTENT,
-                LayoutParams.WRAP_CONTENT, 0, 0, 6, 0, 0));
+        timeBlock.addView(dateRow, Ui.lp(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
         info.addView(timeBlock, Ui.lp(LayoutParams.MATCH_PARENT, 0, 1.1f));
 
         /* 天气块：图标+温度+天气（居中一行），风向/更新时间（左右顶边） */
@@ -171,7 +170,7 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
         update.setEllipsize(android.text.TextUtils.TruncateAt.END);
         mrow.addView(update);
         weatherBlock.addView(mrow, Ui.lpm(LayoutParams.MATCH_PARENT,
-                LayoutParams.WRAP_CONTENT, 0, 0, 10, 0, 0));
+                LayoutParams.WRAP_CONTENT, 0, 0, 6, 0, 0));
         info.addView(weatherBlock, Ui.lp(LayoutParams.MATCH_PARENT, 0, 1f));
 
         col.addView(info, Ui.lpm(LayoutParams.MATCH_PARENT, 0, 1f, 0, 0, 0, 0));
@@ -246,7 +245,7 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
         }
         String key = w.usable()
                 ? w.temp + "|" + w.text + "|" + wind + "|" + w.city + "|" + w.reportTime
-                : (w.loading ? "loading" : "none");
+                : w.unavailableHint();
         if (key.equals(lastWeatherKey)) return;   // v1.9.29：内容没变就不碰 View
         lastWeatherKey = key;
 
@@ -263,19 +262,12 @@ public class MinimAppCard extends RoundedCard implements AppRepo.Listener {
             Ui.setText(meta, wind.length() > 0 ? wind.toString() : (w.city + " · 点击刷新"));
             Ui.setText(update, w.reportTime != null && w.reportTime.length() >= 16
                     ? w.reportTime.substring(11, 16) + " 更新" : "");
-        } else if (w.loading) {
-            Ui.setText(temp, "--");
-            tempUnit.setVisibility(GONE);
-            Ui.setText(wx, "");
-            Ui.setText(location, "");
-            Ui.setText(meta, "天气获取中…");
-            Ui.setText(update, "");
         } else {
             Ui.setText(temp, "--");
             tempUnit.setVisibility(GONE);
             Ui.setText(wx, "");
             Ui.setText(location, "");
-            Ui.setText(meta, "天气暂无 · 点击重试");
+            Ui.setText(meta, w.unavailableHint());
             Ui.setText(update, "");
         }
     }

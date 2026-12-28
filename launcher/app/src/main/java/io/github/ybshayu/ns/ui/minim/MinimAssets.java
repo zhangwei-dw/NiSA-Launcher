@@ -27,9 +27,8 @@ public final class MinimAssets {
 
     /** 高德 ICON -> 转向箭头（越界回落直行 9）。 */
     public static int turn(int icon) {
-        /* v1.9.15：实车日志证明这个高德版本 ICON=8 = 直行；hud_sou8 是掉头，
-         * 改用 hud_sou9（直行）。证据见 IconPaths.turnText 注释。 */
-        if (icon == 8) icon = 9;
+        /* v3.6.2：撤回「ICON=8 → 直行」的改写。8 就是掉头，
+         * 证据见 IconAssets.hero 注释（ICON=8 有 69% 紧跟 180° 掉头）。 */
         if (icon >= 1 && icon < TURN.length && TURN[icon] != 0) return TURN[icon];
         return TURN[9];
     }

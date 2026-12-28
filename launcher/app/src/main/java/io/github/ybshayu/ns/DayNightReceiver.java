@@ -31,9 +31,9 @@ public class DayNightReceiver extends BroadcastReceiver {
         // canonical boolean extra
         Boolean isNight = null;
         try {
-            if (intent.hasExtra(EXTRA_AT_NIGHT)) {
-                isNight = intent.getBooleanExtra(EXTRA_AT_NIGHT, false);
-            }
+            Object value = intent.hasExtra(EXTRA_AT_NIGHT) ? intent.getExtras().get(EXTRA_AT_NIGHT) : null;
+            if (value instanceof Boolean) isNight = (Boolean) value;
+            if (value instanceof Integer) isNight = ((Integer) value).intValue() == 1;
         } catch (Throwable ignored) {
         }
         // fallbacks: older builds may use an int enum or a plain name
@@ -60,11 +60,16 @@ public class DayNightReceiver extends BroadcastReceiver {
             } catch (Throwable ignored) {
             }
         }
-        if (isNight == null) isNight = Boolean.FALSE;
+        if (isNight == null) {
+            io.github.ybshayu.ns.diag.FlightLog.get(context).log("DN", "昼夜广播缺少有效值，忽略");
+            return;
+        }
 
         Log.i(TAG, "Day/Night mode changed: " + (isNight ? "NIGHT" : "DAY"));
         io.github.ybshayu.ns.diag.FlightLog.get(context).log(
                 "DN", "昼夜广播 → " + (isNight ? "夜间" : "日间"));
         ThemeState.setNight(isNight);
+        io.github.ybshayu.ns.data.DataHub.get(context)
+                .bridgeDayNightToAmap(isNight, "昼夜广播");
     }
 }

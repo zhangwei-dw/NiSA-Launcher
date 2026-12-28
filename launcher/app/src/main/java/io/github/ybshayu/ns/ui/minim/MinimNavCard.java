@@ -62,6 +62,7 @@ public class MinimNavCard extends RoundedCard {
     /** v1.9.30：推荐车道提示（“请走第 N 车道”）。 */
     private final TextView laneTip;
     private final TrafficSignalStrip hldRow;
+    private DataHub displayHub;
     private final LinearLayout camPanel;
     private final TextView camLimit;
     private final TextView camSpeedVal;
@@ -348,6 +349,7 @@ public class MinimNavCard extends RoundedCard {
 
     /** 每秒由 HomeScreen.updateNav 驱动。 */
     public void update(DataHub hub) {
+        displayHub = hub;
         DataHub.Guide g = hub.guide;
         /* v2.1.6：导航/巡航状态改由 DataHub 统一判定（原先与卡片页各写一份）。 */
         boolean nav = hub.navigating();
@@ -398,9 +400,11 @@ public class MinimNavCard extends RoundedCard {
                 arrow.setImageResource(res);
                 tintArrow();
             }
-            String road = g.cruiseRoad != null && g.cruiseRoad.length() > 0 ? g.cruiseRoad : "";
+            String road = g.currentRoad();
             Ui.setText(dist, road.length() > 0 ? road : "巡航中");
-            Ui.setText(roadName, sp >= 0 ? "巡航中 · " + sp + " km/h" : "巡航中");
+            String speedText = sp >= 0 ? sp + " km/h" : "";
+            Ui.setText(roadName, road.length() == 0 ? speedText
+                    : sp >= 0 ? "巡航中 · " + speedText : "巡航中");
         } else {
             arrow.setVisibility(GONE);
             textsCol.setVisibility(GONE);
@@ -446,6 +450,12 @@ public class MinimNavCard extends RoundedCard {
         Ui.setText(laneTip, recommendation);
         laneTip.setTextColor(recommendedColor);
         laneTip.setVisibility(recommendation.length() > 0 ? VISIBLE : GONE);
+    }
+
+    @Override
+    protected void dispatchDraw(android.graphics.Canvas canvas) {
+        super.dispatchDraw(canvas);
+        hldRow.logDisplay(displayHub, "极简", true, laneRow);
     }
 
     private void updateHld(DataHub hub) {

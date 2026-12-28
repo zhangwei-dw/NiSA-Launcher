@@ -586,6 +586,15 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         stage.addView(dynamicWallpaper, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
+        dynamicWallpaper = new DynamicWallpaperView(this);
+        dynamicWallpaper.setListener(new DynamicWallpaperView.Listener() {
+            public void onPlaybackError() {
+                toast("动态壁纸暂时无法播放，已显示静态封面");
+            }
+        });
+        stage.addView(dynamicWallpaper, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
         /* v2.6.0：壁纸之上、所有内容之下的两层（业界 scrim 的标准放法）：
          *  navDimLayer —— 导航中压暗 30%（设置页开关控制）。
          *  （死区提亮不在这里，画在 WallpaperView 内部，少一个合成图层。）
@@ -886,6 +895,10 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                 refresh();
             }
 
+            public void onNaviVoiceVolumeChanged(boolean enabled) {
+                if (hub != null) hub.setNaviVoiceVolumeEnabled(enabled);
+            }
+
             /** v1.0.2 第 6 项：主页锁定开关变化即刻生效。 */
             public void onHomeLockChanged() {
                 home.refreshHomeLock();
@@ -960,6 +973,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
 
     private void showPage(int index) {
         current = index;
+        hub.logPublic("NAV_UI", index < 0 ? "显示主页" : "主页被内页遮挡，内页=" + index);
         /* 快捷面板只属于首页：进内页/回首页都收起，scrim 不残留挡触摸 */
         if (quickPanel != null && quickPanel.isShowing()) quickPanel.dismiss();
         for (int i = 0; i < pages.length; i++) {
@@ -1312,10 +1326,12 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     private String weatherStateText() {
         DataHub.Weather w = hub.weather;
         String city = w.usable() ? w.city : "";
-        String srcTag = w.locSrc != null && w.locSrc.length() > 0 ? "（" + w.locSrc + "）" : "";
         String head = prefs.getWeatherManualAdcode() > 0
                 ? "手动 · " + prefs.getWeatherManualName()
-                : (city.length() > 0 ? "自动定位" + srcTag + " · " + city : "自动定位");
+                : (city.length() > 0 ? (w.cached ? "上次定位 · " : "自动定位 · ") + city : "自动定位");
+        if (w.failMsg != null && w.failMsg.length() > 0) {
+            return head + (w.usable() ? " · " + w.temp + "° " + w.text : "") + " · " + w.failMsg;
+        }
         if (w.usable()) {
             String t = w.reportTime != null && w.reportTime.length() >= 16
                     ? w.reportTime.substring(11, 16) : "";
@@ -1377,9 +1393,21 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     }
 
     private void updateClock() {
-        Calendar c = Calendar.getInstance();
-        String hhmm = pad(c.get(Calendar.HOUR_OF_DAY)) + ":" + pad(c.get(Calendar.MINUTE));
-        home.updateClock(hhmm, dateOnlyOf(c), weekOf(c));
+        long wallMs = System.currentTimeMillis();
+        if (hub.weather() != null) hub.weather().onClockTick(wallMs);
+        displayClock(hub.clock.displayTime(wallMs, SystemClock.elapsedRealtime()));
+    }
+
+    private void displayClock(long timeMs) {
+        String hhmm = "--:--";
+        if (timeMs == 0L) {
+            home.updateClock(hhmm, "正在校时", "");
+        } else {
+            Calendar c = Calendar.getInstance();
+            c.setTimeInMillis(timeMs);
+            hhmm = pad(c.get(Calendar.HOUR_OF_DAY)) + ":" + pad(c.get(Calendar.MINUTE));
+            home.updateClock(hhmm, dateOnlyOf(c), weekOf(c));
+        }
         for (Page p : pages) {
             if (p != null) p.setClock(hhmm);
         }
@@ -1596,7 +1624,11 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
             showPage(PAGE_SETTINGS);
             return;
         }
-        if (!AppRepo.launch(this, pkg)) {
+        boolean launched = AppRepo.launch(this, pkg);
+        if (io.github.ybshayu.ns.data.AmapControl.targetPkg(this).equals(pkg)) {
+            hub.logPublic("NAV_UI", "从 NiSA 打开高德 请求成功=" + launched);
+        }
+        if (!launched) {
             toast("打开 " + label + " 失败");
         } else {
             /* v2.9.13：任何用户主动跳转都记时刻，开机复位窗口内不再把桌面抢回来。 */

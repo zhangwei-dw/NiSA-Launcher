@@ -45,6 +45,11 @@ public final class SettingsProvider {
                         public void onDayNight(boolean night) {
                             apply(night ? 1 : 0, "push");
                         }
+
+                        @Override
+                        public void onVolume(int type, int volume) {
+                            hub.onSystemVolume(type, volume);
+                        }
                     });
                 } catch (Throwable t) {
                     client = null;
@@ -86,6 +91,7 @@ public final class SettingsProvider {
         hub.fl().log("DN", "昼夜(" + via + ") index=" + index
                 + " → " + (night ? "夜间" : "日间"));
         ThemeState.setNight(night);
+        hub.bridgeDayNightToAmap(night, "Settings索引");
     }
 
     /** v2.1.5：看门狗/自检页用——是否持有连接。 */

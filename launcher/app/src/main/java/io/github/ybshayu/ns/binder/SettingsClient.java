@@ -7,9 +7,7 @@ import android.os.RemoteException;
 import android.util.Log;
 
 /**
- * Hand-rolled client for com.hsae.auto.IBINDER_SETTINGS - used only for the
- * real day/night mode (the ACTION_DAY_NIGHT_MODE broadcast never fires on
- * this car, verified across the 0910/0911/0912 logs).
+ * Read-only day/night and volume events from com.hsae.auto.IBINDER_SETTINGS.
  *
  * Wire protocol of the HSAE autosdk service:
  *   Service:    ServiceManager.getService("com.hsae.auto.IBINDER_SETTINGS")
@@ -21,6 +19,7 @@ import android.util.Log;
  *
  * Callback com.hsae.autosdk.settings.IAutoSettingsCallback:
  *   code 4 = onDayNightAutoStateResponse(int state)
+ *   code 6 = onSystemVolumeResponse(int type, int volume)
  *
  * ILL state via the vehicle ILL callback is the secondary source; this is
  * the primary one.
@@ -37,10 +36,12 @@ public final class SettingsClient {
     private static final int T_UNREGISTER = 30;
 
     private static final int CB_DAY_NIGHT = 4;
+    private static final int CB_SYSTEM_VOLUME = 6;
 
     public interface Listener {
         /** @param night true = NIGHT */
         void onDayNight(boolean night);
+        void onVolume(int type, int volume);
     }
 
     private final IBinder remote;
@@ -66,7 +67,8 @@ public final class SettingsClient {
         try {
             data.writeInterfaceToken(DESCRIPTOR);
             data.writeStrongBinder(stub);
-            remote.transact(T_REGISTER, data, reply, 0);
+            if (!DESCRIPTOR.equals(remote.getInterfaceDescriptor())
+                    || !remote.transact(T_REGISTER, data, reply, 0)) return false;
             reply.readException();
             registered = true;
             return true;
@@ -121,20 +123,23 @@ public final class SettingsClient {
         @Override
         protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
                 throws RemoteException {
-            try {
-                data.enforceInterface(CB_DESCRIPTOR);
-            } catch (Throwable ignored) {
+            if (code != CB_DAY_NIGHT && code != CB_SYSTEM_VOLUME) {
+                return super.onTransact(code, data, reply, flags);
             }
             try {
+                data.enforceInterface(CB_DESCRIPTOR);
+                if (data.dataAvail() < (code == CB_DAY_NIGHT ? 4 : 8)) return false;
                 if (code == CB_DAY_NIGHT) {
                     int state = data.readInt();
                     listener.onDayNight(state == 1);
-                    return true;
+                } else {
+                    listener.onVolume(data.readInt(), data.readInt());
                 }
+                return true;
             } catch (Throwable t) {
                 Log.w(TAG, "callback error code=" + code + " " + t);
+                return false;
             }
-            return super.onTransact(code, data, reply, flags);
         }
     }
 }

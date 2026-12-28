@@ -252,7 +252,7 @@ public class NetDiagOverlay extends FrameLayout {
 
         DataHub hub = DataHub.get(ctx);
         String city = hub.weather.city;
-        String src = hub.weather.locSrc;
+        String src = hub.weather.source + (hub.weather.cached ? "（缓存）" : "");
         String age = "";
         if (hub.weather.fetchedAtMs > 0) {
             age = " · " + (System.currentTimeMillis() - hub.weather.fetchedAtMs) / 60000 + " 分钟前";
@@ -287,24 +287,29 @@ public class NetDiagOverlay extends FrameLayout {
         }
     }
 
-    /** 根据定位状态给出结论：优先指认 IP 出口误判与权限/开关问题。 */
+    /** 根据定位状态给出结论（v1.1.0：天气定位已改走高德位置/系统 GPS/网络，不再用 IP 猜城市）。 */
     private String weatherAdvice(String status, String result, String src) {
         String all = (status == null ? "" : status) + " " + (result == null ? "" : result)
                 + " " + (src == null ? "" : src);
-        boolean isIp = all.contains("IP(ipapi.co)") || all.contains("IP(ip-api)")
-                || all.contains("IP(") || all.startsWith("IP");
-        if (isIp) {
-            return "结论：落到了出口 IP 定位，深圳/石家庄是运营商机房出口，不是车的位置。\n"
-                    + "    处理：开启定位权限与 GPS/网络定位后点「重测天气定位」；"
-                    + "若车机无定位模块，可在设置→天气城市手动选「唐山」。";
+        if (all.contains("等待车机校时")) {
+            return "结论：车机刚上电、日期尚未校准，天气先等待校时。\n"
+                    + "    处理：等系统校时后会自动重新检查；也可在设置→天气城市手动选城市。";
         }
-        if (all.contains("FINE=无") || all.contains("COARSE=无")) {
-            return "结论：缺少定位权限（FINE/COARSE），系统定位被跳过，只能靠 IP。\n"
+        if (all.contains("无定位权限") || all.contains("FINE=无") || all.contains("COARSE=无")) {
+            return "结论：缺少定位权限（FINE/COARSE），系统 GPS / 网络定位被跳过。\n"
                     + "    处理：系统设置→应用→NiSA桌面→权限→允许位置信息，再点「重测天气定位」。";
         }
-        if (all.contains("系统GPS=关") && all.contains("网络定位=关")) {
-            return "结论：系统 GPS 与网络定位都关着，无法取真实坐标。\n"
-                    + "    处理：下拉状态栏打开「位置信息/GPS」，再点「重测天气定位」。";
+        if (all.contains("暂无位置") || all.contains("等待定位")) {
+            return "结论：暂时拿不到高德位置或系统定位，天气等待定位中。\n"
+                    + "    处理：到开阔处或等待高德定位后自动刷新；也可在设置→天气城市手动选城市。";
+        }
+        if (all.contains("无网络") || all.contains("当前没有网络")) {
+            return "结论：车机当前没有网络，天气请求发不出去。\n"
+                    + "    处理：连上 WiFi / 热点 / 4G 后会自动重试。";
+        }
+        if (all.contains("精度不足") || all.contains("时间无效或已过期") || all.contains("坐标无效")) {
+            return "结论：系统定位数据不可用（" + status + "）。\n"
+                    + "    处理：打开位置信息/GPS 等一次有效定位，或改用手动城市。";
         }
         return null;
     }
@@ -321,7 +326,7 @@ public class NetDiagOverlay extends FrameLayout {
         recorded.clear();
         line("—— 重测天气定位 " + new java.text.SimpleDateFormat("MM-dd HH:mm:ss",
                 java.util.Locale.US).format(new java.util.Date()) + " ——", INFO);
-        line("正在重新定位（主动 GPS/网络最多等 16s，不卡界面）…", INFO);
+        line("正在重新定位（高德位置 5 分钟内优先，其次系统 GPS / 网络定位）…", INFO);
         hub.weather().refreshNow(new WeatherProvider.Done() {
             public void onDone(boolean ok, String msg) {
                 weatherDiag();

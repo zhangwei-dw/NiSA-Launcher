@@ -5,12 +5,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.location.Location;
-import android.location.LocationListener;
 import android.location.LocationManager;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.os.Handler;
-import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -21,10 +19,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 
 /**
  * 天气（高德）。
@@ -40,7 +36,7 @@ import java.util.concurrent.TimeUnit;
  * </pre>
  *
  * <p>为什么要 adcode 而不是城市名：这个接口只认行政区划码（实测城市级 420100 与
- * 区级 420102 都能用，唯独"市辖区"码 110100 无效）。所以先用 GPS / IP 拿经纬度，
+ * 区级 420102 都能用，唯独"市辖区"码 110100 无效）。所以先从高德或系统定位拿经纬度，
  * 再走高德的逆地理编码换 adcode：
  * <pre>
  * GET https://www.amap.com/service/regeo?longitude=114.31&amp;latitude=30.59
@@ -51,9 +47,9 @@ import java.util.concurrent.TimeUnit;
  * 查不到，所以候选顺序是 cityadcode → 区级 adcode → provinceadcode，逐个试到有数据为止。
  *
  * <p>网络这一层**全部在后台线程**：车机 API 19 上任何一次主线程网络调用都是卡桌面的风险。
- * 定位失败 / 没网 / 接口挂了，就把快照标成不可用，UI 整段隐藏（车机上不留占位）。
+ * 定位或网络暂时失效时保留已核实的快照，过期后由各页面统一隐藏。
  */
-public final class WeatherProvider {
+public class WeatherProvider {
 
     /** 手动刷新的回执（主线程回调）。 */
     public interface Done {
@@ -64,9 +60,6 @@ public final class WeatherProvider {
 
     private static final String URL_WEATHER = "https://www.amap.com/service/weather?adcode=";
     private static final String URL_REGEO = "https://www.amap.com/service/regeo?longitude=";
-    private static final String URL_IP = "http://ip-api.com/json/?fields=status,lat,lon,city";
-
-    /* 车机上这几个接口都是明文/普通 TLS，UA 用浏览器串最稳（有的网关按 UA 拦） */
     private static final String UA = "Mozilla/5.0 (Linux; Android 4.4.3; NisaLauncher) AppleWebKit/537.36";
 
     private static final int CONNECT_TIMEOUT = 8000;
@@ -80,18 +73,17 @@ public final class WeatherProvider {
     public static final long STALE_MS = 12 * 60 * 60 * 1000L;
     /** 轮询周期：只做"该不该刷新"的判断，不发请求。 */
     private static final long POLL_MS = 60 * 1000L;
-    /* ---- v2.9.5 定位准确性改进 ---- */
-    /** 系统 last-known 直接可用（不必主动等 GPS）：GPS 10 分钟内 / 网络定位 2 分钟内。 */
-    private static final long KNOWN_GPS_OK_MS = 10 * 60 * 1000L;
-    private static final long KNOWN_NET_OK_MS = 2 * 60 * 1000L;
-    /** 主动定位失败时，last-known 兜底的最大年龄。 */
     private static final long LOC_FRESH_MS = 30 * 60 * 1000L;
-    /** 后台主动单点定位等待上限（只堵后台线程，不卡 UI）。v2.9.15：9s→16s，车机冷启动 GPS 定位更慢。 */
-    private static final long FIX_WAIT_MS = 16000L;
-    /** v2.9.15：上次真实定位（高德/GPS/网络）最多复用多久；比跨省错乱的 IP 定位可靠得多。 */
-    private static final long LAST_FIX_MAX_AGE_MS = 12 * 60 * 60 * 1000L;
+    private static final long AMAP_PRIORITY_MS = 60 * 1000L;
+    private static final long AMAP_CITY_FRESH_MS = 5 * 60 * 1000L;
+    private static final long MOVE_INTERVAL_MS = 5 * 60 * 1000L;
+    private static final int MOVE_METERS = 5000;
+    private static final long POSITION_RECHECK_MS = 5000L;
+    static final String WAIT_CLOCK = "等待车机校时";
+    static final String WAIT_POSITION = "等待定位，可手动选城市";
+    static final String NO_NETWORK = "当前没有网络";
 
-    /** v2.9.15：定位诊断（网络诊断浮层 / 飞行日志用）。 */
+    /** v2.9.15 兼容：网络诊断页读取的定位状态摘要。 */
     public static volatile String diagStatus = "尚未定位";
     public static volatile String diagResult = "";
 
@@ -102,33 +94,47 @@ public final class WeatherProvider {
     public static String diagResult() {
         return diagResult;
     }
-    /** 高德 10001 车辆位置：60s 内直接当主定位；10 分钟内仍可作次选（停车未导航时比 IP 可靠）。 */
-    private static final long AMAP_FRESH_MS = 60000L;
-    private static final long AMAP_CITY_OK_MS = 10 * 60 * 1000L;
 
     private final DataHub hub;
     private final Handler main;
     private final Prefs prefs;
-    private final ExecutorService bg = Executors.newSingleThreadExecutor();
-
     private Context ctx;
     private BroadcastReceiver netWatcher;
+    private ExecutorService bg;
     private boolean started;
+    private boolean clockReady;
+    private volatile boolean waitingForPosition;
+    private long nextPositionCheckMs;
+    // 主线程调度。切换城市或停止服务后，正在等待网络的旧请求只能丢弃。
+    private volatile int generation;
+    private long nextFetchMs;
+    private long nextMoveCheckMs;
+    private Position lastPosition;
 
-    /** 一次只允许一个请求在跑（poll 与手动刷新会撞车）。 */
-    private volatile boolean busy;
-    private long lastAttemptMs;
+    // GPS 和高德都可能连续通知。只在等位置时检查，并合并短时间内的重复通知。
+    private final Runnable positionRetry = new Runnable() {
+        @Override public void run() {
+            if (!waitingForPosition || !started) return;
+            main.removeCallbacks(this);
+            long now = SystemClock.elapsedRealtime();
+            if (now < nextPositionCheckMs) {
+                main.postDelayed(this, nextPositionCheckMs - now);
+                return;
+            }
+            nextPositionCheckMs = now + POSITION_RECHECK_MS;
+            checkWeather();
+        }
+    };
 
-    /* v1.9.30：上一次成功取天气时用的位置，用于“移动超过 5km 就刷新”。
-     * 后台线程写、主线程读，加 volatile 保证可见性。 */
-    private volatile double lastFetchLat = Double.NaN, lastFetchLon = Double.NaN;
-    private volatile boolean lastFetchPosValid;
+    void onPositionAvailable() {
+        if (waitingForPosition) main.post(positionRetry);
+    }
 
     private final Runnable poll = new Runnable() {
         public void run() {
             if (!started) return;
-            if (shouldRefresh()) fetch(null);
-            main.postDelayed(this, POLL_MS);
+            checkWeather();
+            if (started) main.postDelayed(this, POLL_MS);
         }
     };
 
@@ -143,73 +149,58 @@ public final class WeatherProvider {
         ctx = VehicleProvider.AppCtx.get();
         if (ctx == null) return;
         started = true;
-
-        /* 先把上次成功的快照读出来——冷启动就能显示，不用等网络 */
-        restoreCache();
-        hub.notifyWeatherPublic();
-
-        /* v2.1.0：冷启动按缓存的“墙钟年龄”判断，而不是 lastAttemptMs=0 与开机计时比较。
-         * 2026-10-20 实车：车机 17:05 重启后开机不到 30 分钟，shouldRefresh 认为
-         * “30 分钟还没到”，17:27 仍显示 13:15 的旧天气。这里把 lastAttemptMs 拉到
-         * 该刷新的位置，第一次 poll（+4s）就会取新数据。 */
-        long cacheAge = hub.weather.fetchedAtMs > 0
-                ? System.currentTimeMillis() - hub.weather.fetchedAtMs
-                : Long.MAX_VALUE;
-        if (hub.weather.ok() && cacheAge > FRESH_MS) {
-            lastAttemptMs = SystemClock.elapsedRealtime() - FRESH_MS;
-            hub.logPublic("WEA", "冷启动缓存 " + (cacheAge / 60000) + " 分钟 → 立即刷新");
-        } else if (!hub.weather.ok()) {
-            lastAttemptMs = SystemClock.elapsedRealtime() - RETRY_MS;
-        }
-
-        /* 网络恢复时立刻试一次（手机热点刚连上那种场景） */
+        bg = Executors.newSingleThreadExecutor();
+        restoreSelection(System.currentTimeMillis());
         netWatcher = new BroadcastReceiver() {
-            @Override
-            public void onReceive(Context c, Intent i) {
-                if (shouldRefresh()) fetch(null);
+            @Override public void onReceive(Context c, Intent i) {
+                if (!started || isInitialStickyBroadcast()) return;
+                if (Intent.ACTION_TIME_CHANGED.equals(i.getAction()) && !hub.weather.loading
+                        && !hub.weather.usable()) {
+                    restoreSelection(System.currentTimeMillis());
+                }
+                checkWeather();
             }
         };
-        IntentFilter f = new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION);
         try {
-            ctx.registerReceiver(netWatcher, f);
-        } catch (Throwable ignored) {
+            IntentFilter filter = new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION);
+            filter.addAction(Intent.ACTION_TIME_CHANGED);
+            ctx.registerReceiver(netWatcher, filter);
+        } catch (RuntimeException ignored) {
+            // 未提供联网广播的设备仍走定时检查。
         }
-
-        main.postDelayed(poll, 4000);
+        main.postDelayed(poll, 4000L);
     }
 
     public void stop() {
+        if (!started) return;
         started = false;
+        generation++;
+        hub.weather.loading = false;
+        waitingForPosition = false;
+        main.removeCallbacks(positionRetry);
         main.removeCallbacks(poll);
-        if (netWatcher != null && ctx != null) {
-            try {
-                ctx.unregisterReceiver(netWatcher);
-            } catch (Throwable ignored) {
-            }
+        bg.shutdownNow();
+        hub.notifyWeatherPublic();
+        try {
+            ctx.unregisterReceiver(netWatcher);
+        } catch (RuntimeException ignored) {
         }
         netWatcher = null;
     }
 
-    /* ================= 对外 ================= */
-
-    /** 手动刷新（设置页/出行卡点击）。回调在主线程。 */
-    public void refreshNow(final Done done) {
-        if (!started) {
-            if (done != null) done.onDone(false, "天气服务未启动");
+    public void refreshNow(Done done) {
+        if (!started || hub.weather.loading) {
+            if (done != null) done.onDone(false, started ? "正在获取天气…" : "天气服务未启动");
             return;
         }
-        fetch(done);
+        fetch(null, done);
     }
 
-    /** 设置页选城市：adcode = 0 表示回到自动定位。 */
     public void setManualCity(int adcode, String name) {
         prefs.setWeatherManual(adcode, name == null ? "" : name);
-        lastFetchPosValid = false;
-        // 手动改城市后缓存作废，避免旧城市的数据先闪一下
         hub.weather.clear();
-        hub.notifyWeatherPublic();
-        lastAttemptMs = 0;
-        fetch(null);
+        restoreSelection(System.currentTimeMillis());
+        if (started && clockReady) fetch(null, null);
     }
 
     public String manualCityName() {
@@ -220,545 +211,289 @@ public final class WeatherProvider {
         return prefs.getWeatherManualAdcode();
     }
 
-    /* ================= 调度 ================= */
-
-    private boolean shouldRefresh() {
-        if (busy) return false;
-        if (!hasNetwork()) return false;
-        long now = SystemClock.elapsedRealtime();
-        /* v2.1.0：缓存墙钟年龄超过 30 分钟就刷新，避免冷启动后一直拿旧数据。 */
-        if (hub.weather.ok() && hub.weather.fetchedAtMs > 0
-                && System.currentTimeMillis() - hub.weather.fetchedAtMs > FRESH_MS) {
-            return true;
-        }
-        long min = hub.weather.ok() ? FRESH_MS : RETRY_MS;
-        if (now - lastAttemptMs >= min) return true;
-        /* v1.9.30：跟随高德/GPS 位置——移动超过 5km 且距上次请求 >=5 分钟，
-         * 也触发一次；城市/adcode 变化会在这次请求里被 regeo 识别出来。 */
-        if (now - lastAttemptMs < 5 * 60 * 1000L) return false;
-        if (!lastFetchPosValid) return false;
-        double[] ll = currentLocation();
-        if (ll == null) return false;
-        return distanceMeters(lastFetchLat, lastFetchLon, ll[1], ll[0]) > 5000;
-    }
-
-    /** v1.9.30：优先高德 10001 车辆位置，其次系统 GPS/网络。返回 {lon, lat}。 */
-    private double[] currentLocation() {
-        double[] ll = amapLocation(AMAP_FRESH_MS);
-        if (ll == null) ll = lastLocation(KNOWN_GPS_OK_MS, KNOWN_NET_OK_MS);
-        return ll;
-    }
-
-    /** 高德 10001 车辆位置（GCJ-02）。maxAgeMs 控制新鲜度。 */
-    private double[] amapLocation(long maxAgeMs) {
-        DataHub.CarPos p = hub.carPos;
-        synchronized (p) {
-            if (!p.valid()) return null;
-            if (SystemClock.elapsedRealtime() - p.updatedMs > maxAgeMs) return null;
-            return new double[]{p.lon, p.lat};
-        }
-    }
-
-    /** 球面距离（米）。 */
-    private static double distanceMeters(double lat1, double lon1, double lat2, double lon2) {
-        double r = 6371000d;
-        double dLat = Math.toRadians(lat2 - lat1);
-        double dLon = Math.toRadians(lon2 - lon1);
-        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
-                + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2))
-                * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-        return r * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    }
-
-    private boolean hasNetwork() {
-        try {
-            ConnectivityManager cm = (ConnectivityManager)
-                    ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
-            NetworkInfo ni = cm.getActiveNetworkInfo();
-            return ni != null && ni.isConnected();
-        } catch (Throwable t) {
-            return true;   // 拿不到状态就别挡着，让请求自己去失败
-        }
-    }
-
-    /* ================= 取数 ================= */
-
-    private void fetch(final Done done) {
-        if (busy) {
-            if (done != null) done.onDone(false, "正在获取天气…");
+    private void restoreSelection(long wallMs) {
+        generation++;
+        lastPosition = null;
+        nextFetchMs = 0L;
+        waitingForPosition = false;
+        nextPositionCheckMs = 0L;
+        main.removeCallbacks(positionRetry);
+        clockReady = CarClock.isValid(wallMs);
+        if (!clockReady) {
+            // 短暂休眠后可能再次出现初始日期。已有天气按经过时长继续过期。
+            hub.weather.loading = false;
+            hub.weather.cached = hub.weather.usableAt(wallMs, SystemClock.elapsedRealtime());
+            hub.weather.failMsg = WAIT_CLOCK;
+            diagStatus = WAIT_CLOCK;
+            hub.logPublic("WEA", WAIT_CLOCK + "，暂缓检查缓存");
+            hub.notifyWeatherPublic();
             return;
         }
-        busy = true;
-        lastAttemptMs = SystemClock.elapsedRealtime();
-        hub.weather.loading = true;
+        hub.weather.clear();
+        restoreCache(wallMs);
+        // 自动模式每次启动都核对城市，即使上一次查天气才过去几分钟。
+        if (manualCityAdcode() > 0 && hub.weather.usable()) {
+            long age = wallMs - hub.weather.fetchedAtMs;
+            nextFetchMs = SystemClock.elapsedRealtime() + Math.max(0L, FRESH_MS - age);
+        }
+        hub.notifyWeatherPublic();
+    }
 
+    /** 部分车机校时没有系统广播，复用桌面每秒刷新的时钟。 */
+    public void onClockTick(long wallMs) {
+        if (!started || clockReady == CarClock.isValid(wallMs)) return;
+        checkWeather(wallMs);
+    }
+
+    private void checkWeather() {
+        checkWeather(System.currentTimeMillis());
+    }
+
+    private void checkWeather(long wallMs) {
+        if (!started) return;
+        if (clockReady != CarClock.isValid(wallMs)) {
+            restoreSelection(wallMs);
+            if (clockReady) hub.logPublic("WEA", "系统校时完成，已重新核对天气缓存");
+        }
+        if (!clockReady || hub.weather.loading) return;
+        long now = SystemClock.elapsedRealtime();
+        if (now >= nextFetchMs) {
+            fetch(null, null);
+        } else if (lastPosition != null && now >= nextMoveCheckMs) {
+            fetch(lastPosition, null);
+        }
+    }
+
+    boolean hasNetwork() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            NetworkInfo ni = cm.getActiveNetworkInfo();
+            return ni != null && ni.isConnected();
+        } catch (RuntimeException ignored) {
+            return true;
+        }
+    }
+
+    /** previous 非空时只检查是否移动了 5 公里，定位和网络都在后台进行。 */
+    private void fetch(final Position previous, final Done done) {
+        if (!clockReady) {
+            if (done != null) done.onDone(false, WAIT_CLOCK);
+            return;
+        }
+        final int request = generation;
+        final int manual = manualCityAdcode();
+        final String name = manualCityName();
+        waitingForPosition = false;
+        hub.weather.loading = true;
         bg.execute(new Runnable() {
-            public void run() {
-                boolean ok = false;
-                String msg = "天气获取失败";
+            @Override public void run() {
+                if (generation != request) return;
+                Position position = null;
+                DataHub.Weather result = new DataHub.Weather();
                 try {
                     if (!hasNetwork()) {
-                        msg = "当前没有网络";
+                        result.failMsg = NO_NETWORK;
+                        diagStatus = "无网络（等待联网）";
+                    } else if (manual > 0) {
+                        diagStatus = "手动城市：" + name;
+                        diagResult = "手动指定 adcode=" + manual;
+                        download(result, name, new int[]{manual}, "manual", request);
                     } else {
-                        msg = doFetch();
-                        ok = hub.weather.ok();
-                    }
-                } catch (Throwable t) {
-                    Log.w(TAG, "fetch: " + t);
-                    msg = "天气获取失败";
-                    ok = false;
-                } finally {
-                    busy = false;
-                    hub.weather.loading = false;
-                    final boolean fOk = ok;
-                    final String fMsg = msg;
-                    main.post(new Runnable() {
-                        public void run() {
-                            hub.notifyWeatherPublic();
-                            if (done != null) done.onDone(fOk, fMsg);
+                        diagStatus = "正在定位（高德位置 / 系统 GPS / 网络）…";
+                        position = currentLocation(previous == null);
+                        if (previous != null && (position == null || !position.movedFrom(previous))) {
+                            result = null;
+                        } else if (position == null) {
+                            result.failMsg = WAIT_POSITION;
+                            diagStatus = "等待定位（高德位置 5 分钟内优先，其次系统 GPS / 网络定位）";
+                        } else if (generation == request) {
+                            diagStatus = "定位源=" + position.source + " 年龄=" + (position.ageMs / 1000L) + "s";
+                            hub.logPublic("WEA", "定位源=" + position.source + " 年龄=" + position.ageMs + "ms");
+                            JSONObject re = regeo(position.lon, position.lat);
+                            String city = re == null ? "" : re.optString("city", "").trim();
+                            if (re != null && (city.isEmpty() || "[]".equals(city) || "null".equals(city))) {
+                                city = re.optString("province", "").trim();
+                            }
+                            if (city.isEmpty() || "[]".equals(city) || "null".equals(city)) {
+                                result.failMsg = "暂时无法确认城市";
+                            } else {
+                                download(result, city, candidates(re), position.source, request);
+                            }
                         }
-                    });
+                    }
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "天气刷新异常 " + e.getClass().getSimpleName());
+                    result.failMsg = "天气获取失败";
                 }
+                final Position used = position;
+                final DataHub.Weather snapshot = result;
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        if (!started || generation != request) {
+                            if (done != null) done.onDone(false, "本次天气刷新已取消");
+                            return;
+                        }
+                        hub.weather.loading = false;
+                        if (snapshot != null) publish(snapshot, used, manual > 0, done);
+                    }
+                });
             }
         });
     }
 
-    /** 后台线程。返回给用户看的一句话。 */
-    private String doFetch() {
-        /* 1. 定 adcode */
-        int[] cands;
-        String city;
-        double[] usedPos = null;
-        String locSrc = "";
-        int manual = prefs.getWeatherManualAdcode();
-        if (manual > 0) {
-            cands = new int[]{manual};
-            city = prefs.getWeatherManualName();
-            locSrc = "手动";
+    private void download(DataHub.Weather result, String city, int[] codes, String source, int request) {
+        for (int code : codes) {
+            if (generation != request) return;
+            String body = httpGet(URL_WEATHER + code);
+            if (body == null) {
+                result.failMsg = "天气获取失败（网络）";
+                return;
+            }
+            if (parseWeather(body, city, result)) {
+                result.adcode = code;
+                result.source = source;
+                return;
+            }
+        }
+        result.failMsg = "该地区暂无天气数据";
+    }
+
+    private void publish(DataHub.Weather result, Position position, boolean manual, Done done) {
+        long now = SystemClock.elapsedRealtime();
+        boolean ok = result.failMsg.isEmpty() && result.ok() && result.adcode > 0;
+        String msg;
+        if (ok) {
+            hub.weather.copyFrom(result);
+            if (CarClock.isValid(result.fetchedAtMs)) persistCache(result, manual);
+            if (position != null) {
+                prefs.setWeatherLastFix(position.lon + "," + position.lat + ","
+                        + System.currentTimeMillis() + "," + position.source);
+            }
+            lastPosition = position;
+            nextFetchMs = now + FRESH_MS;
+            nextMoveCheckMs = now + MOVE_INTERVAL_MS;
+            msg = "天气已更新：" + result.city + " " + result.temp + "° " + result.text;
+            diagResult = "成功：" + result.city + "（" + result.source + "）adcode=" + result.adcode;
+            hub.logPublic("WEA", msg + " 来源=" + result.source + " adcode=" + result.adcode);
         } else {
-            /* v2.9.5 定位优先级（解决"定位不准"）：
-             *   1) 高德 10001 车辆经纬度，60s 内（导航/巡航时就是车实际位置，GCJ-02）
-             *   2) 系统定位：够新的 last-known 直接用；否则后台主动单点定位
-             *      （GPS + 网络，最多等 9s；GPS 优先，WGS-84 → GCJ-02）
-             *   3) 高德 10001 位置 10 分钟内的旧值（停车后比 IP 准）
-             *   4) IP 定位（出口 IP 常落在省会/运营商机房，只作最后手段）
-             *   5) 上次成功用的 adcode（定位全失败时兜底）
-             */
-            diagStatus = locStatusLine();
-            String src = "高德";
-            double[] ll = amapLocation(AMAP_FRESH_MS);
-            if (ll == null) {
-                SysFix fix = systemFix();
-                if (fix != null) {
-                    ll = new double[]{fix.lon, fix.lat};
-                    src = fix.src;
-                }
-            }
-            if (ll == null) {
-                ll = amapLocation(AMAP_CITY_OK_MS);
-                if (ll != null) src = "高德(旧)";
-            }
-            if (ll == null) {
-                /* v2.9.15：上次真实定位（高德/GPS/网络）12 小时内可复用，
-                 * 避免车机 GPS 偶发失败时掉到 IP 被跨省识别（唐山→深圳/石家庄）。 */
-                String[] cachedSrc = new String[1];
-                double[] oldFix = lastRealFix(cachedSrc);
-                if (oldFix != null) {
-                    ll = oldFix;
-                    src = cachedSrc[0];
-                }
-            }
-            if (ll == null) {
-                src = "IP(ipapi.co)";
-                ll = ipLocation2();
-            }
-            if (ll == null) {
-                src = "IP(ip-api)";
-                ll = ipLocation();
-            }
-            locSrc = src;
-
-            if (ll == null) {
-                /* 定不了位：退回上次成功用的 adcode，总比没有强 */
-                int cached = prefs.getWeatherAdcode();
-                if (cached > 0) {
-                    cands = new int[]{cached};
-                    city = prefs.getWeatherCity();
-                    locSrc = "上次城市";
-                    hub.logPublic("WEA", "定位失败 → 用上次的 adcode=" + cached);
-                } else {
-                    hub.logPublic("WEA", "定位失败且没有历史 adcode，天气不可用");
-                    return "定位失败，天气不可用";
-                }
-            } else {
-                hub.logPublic("WEA", "定位源=" + src + " " + ll[0] + "," + ll[1] + " → 反查城市");
-                JSONObject re = regeo(ll[0], ll[1]);
-                if (re == null) {
-                    int cached = prefs.getWeatherAdcode();
-                    if (cached > 0) {
-                        cands = new int[]{cached};
-                        city = prefs.getWeatherCity();
-                        locSrc = "上次城市";
-                        hub.logPublic("WEA", "反查失败 → 用上次的 adcode=" + cached);
-                    } else {
-                        return "定位解析失败，天气不可用";
-                    }
-                } else {
-                    city = re.optString("city");
-                    if (city == null || city.length() == 0) city = re.optString("province");
-                    cands = candidates(re);
-                    if (cands.length == 0) return "定位解析失败，天气不可用";
-                    usedPos = ll;
-                    if (locSrc.startsWith("高德") || locSrc.startsWith("GPS")
-                            || locSrc.startsWith("网络")) {
-                        saveLastFix(ll[0], ll[1], locSrc);
-                    }
-                    diagResult = "定位源=" + locSrc + " · "
-                            + String.format(java.util.Locale.US, "%.4f,%.4f", ll[1], ll[0])
-                            + (city != null && city.length() > 0 ? " → " + city : "");
-                }
-            }
+            // 缺少定位、网络时等相应事件。接口错误仍按 3 分钟退避。
+            lastPosition = null;
+            waitingForPosition = WAIT_POSITION.equals(result.failMsg);
+            nextFetchMs = waitingForPosition || NO_NETWORK.equals(result.failMsg) ? 0L : now + RETRY_MS;
+            DataHub.Weather w = hub.weather;
+            w.cached = w.usable();
+            w.failMsg = result.failMsg;
+            msg = w.failMsg;
+            diagResult = "失败：" + w.failMsg + (w.cached ? "（继续使用 " + w.city + " 的缓存）" : "");
+            if (w.cached) msg += "，暂用" + w.city + "的缓存天气";
+            hub.logPublic("WEA", msg + " 缓存来源=" + w.source);
         }
-
-        /* 2. 逐个候选 adcode 取天气 */
-        for (int i = 0; i < cands.length; i++) {
-            int adcode = cands[i];
-            String body = httpGet(URL_WEATHER + adcode);
-            if (body == null) return "天气获取失败（网络）";
-            if (parseWeather(body, city)) {
-                synchronized (hub.weather) {
-                    hub.weather.locSrc = locSrc == null ? "" : locSrc;
-                }
-                prefs.setWeatherAdcode(adcode);
-                prefs.setWeatherCity(city == null ? "" : city);
-                persistCache();
-                if (usedPos != null) {
-                    lastFetchLat = usedPos[1];
-                    lastFetchLon = usedPos[0];
-                    lastFetchPosValid = true;
-                }
-                hub.logPublic("WEA", "天气 " + city + " " + hub.weather.text + " "
-                        + hub.weather.temp + "° " + hub.weather.tempMin + "~"
-                        + hub.weather.tempMax + "° (" + hub.weather.reportTime
-                        + ", adcode=" + adcode + ")");
-                return "天气已更新：" + city + " " + hub.weather.temp + "° "
-                        + hub.weather.text
-                        + (locSrc.length() > 0 ? "（定位源：" + locSrc + "）" : "");
-            }
-        }
-        hub.logPublic("WEA", "天气接口没有该城市的返回，adcode 候选=" + cands.length);
-        return "该地区暂无天气数据";
+        hub.notifyWeatherPublic();
+        if (done != null) done.onDone(ok, msg);
     }
 
-    /* ---------- 定位 ---------- */
+    private static final class Position {
+        final double lat, lon;
+        final String source;
+        final long ageMs;
 
-    /** 系统 last-known 位置（不阻塞）。优先 GPS，其次网络；按各自允许的年龄过滤。 */
-    private double[] lastLocation(long gpsMaxAge, long netMaxAge) {
-        Location l = lastKnownBest(gpsMaxAge, netMaxAge);
-        return l == null ? null : new double[]{l.getLongitude(), l.getLatitude()};
+        Position(double lat, double lon, String source, long ageMs) {
+            this.lat = lat;
+            this.lon = lon;
+            this.source = source;
+            this.ageMs = ageMs;
+        }
+
+        boolean movedFrom(Position previous) {
+            float[] distance = new float[1];
+            Location.distanceBetween(previous.lat, previous.lon, lat, lon, distance);
+            return distance[0] > MOVE_METERS;
+        }
     }
 
-    /**
-     * v2.9.5：在各 provider 的 last-known 里挑最可信的。
-     * 旧实现按 GPS → 网络顺序取第一个 30 分钟内的值，会出现"25 分钟前 GPS 旧位置
-     * 压过 10 秒前的网络定位"的情况；现在 GPS（在年龄内）优先于网络，同类取更新者。
-     */
-    private Location lastKnownBest(long gpsMaxAge, long netMaxAge) {
+    private Position currentLocation(boolean log) {
+        Position amap = null;
+        DataHub.CarPos p = hub.carPos;
+        synchronized (p) {
+            long age = SystemClock.elapsedRealtime() - p.updatedMs;
+            if (p.valid() && validCoordinates(p.lat, p.lon) && age >= 0 && age <= AMAP_CITY_FRESH_MS) {
+                amap = new Position(p.lat, p.lon, "amap", age);
+            } else if (log) {
+                hub.logPublic("WEA", p.valid() ? "跳过高德位置 年龄=" + age + "ms" : "暂无高德位置");
+            }
+        }
+        if (amap != null && amap.ageMs <= AMAP_PRIORITY_MS) return amap;
+        Position gps = systemPosition(LocationManager.GPS_PROVIDER, log);
+        if (amap != null && (gps == null || amap.ageMs <= gps.ageMs)) return amap;
+        if (gps != null) return gps;
+        return systemPosition(LocationManager.NETWORK_PROVIDER, log);
+    }
+
+    Location lastKnown(String provider) {
+        if (LocationManager.GPS_PROVIDER.equals(provider)) {
+            Location recent = Heading.recentGpsFix();
+            if (recent != null) return recent;
+        }
+        LocationManager lm = (LocationManager) ctx.getSystemService(Context.LOCATION_SERVICE);
+        return lm == null ? null : lm.getLastKnownLocation(provider);
+    }
+
+    private Position systemPosition(String provider, boolean log) {
+        Location fix;
         try {
-            LocationManager lm = (LocationManager) ctx.getSystemService(Context.LOCATION_SERVICE);
-            if (lm == null) return null;
-            long now = System.currentTimeMillis();
-            Location best = null;
-            boolean bestGps = false;
-            String[] providers = {LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER};
-            for (String p : providers) {
-                Location l;
-                try {
-                    l = lm.getLastKnownLocation(p);
-                } catch (Throwable t) {
-                    continue;
-                }
-                if (l == null) continue;
-                long age = now - l.getTime();
-                boolean gps = LocationManager.GPS_PROVIDER.equals(p);
-                if (age > (gps ? gpsMaxAge : netMaxAge)) continue;
-                if (age < -5 * 60 * 1000L) continue;   // 时钟乱跳产生的未来时间不采信
-                if (best == null || (gps && !bestGps)
-                        || (gps == bestGps && l.getTime() > best.getTime())) {
-                    best = l;
-                    bestGps = gps;
-                }
-            }
-            return best;
-        } catch (Throwable t) {
+            fix = lastKnown(provider);
+        } catch (SecurityException denied) {
+            diagStatus = provider + " 无定位权限";
+            if (log) hub.logPublic("WEA", provider + " 无定位权限");
+            return null;
+        } catch (RuntimeException unavailable) {
+            diagStatus = provider + " 定位服务不可用";
+            if (log) hub.logPublic("WEA", provider + " 定位服务不可用");
             return null;
         }
-    }
-
-    private static final class SysFix {
-        double lat, lon;
-        String src;
-    }
-
-    /**
-     * v2.9.5：系统定位（后台线程调用）。
-     * 先用够新的 last-known，免得每次刷新都干等 GPS；否则主动请求一次单点定位：
-     * GPS + 网络同时挂着，GPS 到达立刻用；只有网络则先记下，等满 FIX_WAIT_MS 仍无 GPS
-     * 再用网络；都失败退回 30 分钟内的旧 last-known。GPS 原始坐标 WGS-84 转 GCJ-02
-     * 再交给高德 regeo（偏移 300~600m，跨区/跨市边界时会影响归属）。
-     */
-    private SysFix systemFix() {
-        if (android.os.Build.VERSION.SDK_INT >= 23
-                && !hasPerm(android.Manifest.permission.ACCESS_FINE_LOCATION)
-                && !hasPerm(android.Manifest.permission.ACCESS_COARSE_LOCATION)) {
-            hub.logPublic("WEA", "无定位权限（FINE/COARSE 均未授予）→ 跳过系统定位，只能 IP");
+        if (fix == null) {
+            diagStatus = provider + " 暂无位置";
+            if (log) hub.logPublic("WEA", provider + " 暂无位置");
             return null;
         }
-        Location known = lastKnownBest(KNOWN_GPS_OK_MS, KNOWN_NET_OK_MS);
-        if (known != null) return toFix(known);
-        SysFix active = activeFix();
-        if (active != null) return active;
-        Location old = lastKnownBest(LOC_FRESH_MS, LOC_FRESH_MS);
-        if (old != null) {
-            SysFix f = toFix(old);
-            if (f != null) f.src = f.src + "(旧)";
-            return f;
+        long age = locationAgeMs(fix);
+        float accuracy = fix.getAccuracy();
+        String reason = null;
+        if (!validCoordinates(fix.getLatitude(), fix.getLongitude())) reason = "坐标无效";
+        else if (age < 0 || age > LOC_FRESH_MS) reason = "时间无效或已过期";
+        else if (fix.hasAccuracy() && !(accuracy >= 0 && accuracy <= MOVE_METERS)) reason = "精度不足";
+        else if (!fix.hasAccuracy() && LocationManager.NETWORK_PROVIDER.equals(provider)) reason = "缺少精度";
+        if (reason != null) diagStatus = provider + " 跳过：" + reason + "（年龄 " + (age / 1000L) + "s）";
+        if (log) {
+            hub.logPublic("WEA", provider + " 年龄=" + age + "ms 精度="
+                    + (fix.hasAccuracy() ? accuracy + "m" : "未知") + (reason == null ? " 可用" : " 跳过：" + reason));
         }
-        return null;
+        if (reason != null) return null;
+        return new Position(fix.getLatitude(), fix.getLongitude(), provider, age);
     }
 
-    private static SysFix toFix(Location l) {
-        if (l == null) return null;
-        double lat = l.getLatitude(), lon = l.getLongitude();
-        if (lat < -90 || lat > 90 || lon < -180 || lon > 180 || (lat == 0 && lon == 0)) return null;
-        SysFix f = new SysFix();
-        boolean gps = LocationManager.GPS_PROVIDER.equals(l.getProvider());
-        if (gps && !outOfChina(lat, lon)) {
-            double[] g = wgs84ToGcj02(lon, lat);
-            f.lon = g[0];
-            f.lat = g[1];
-        } else {
-            f.lon = lon;
-            f.lat = lat;
-        }
-        f.src = gps ? "GPS" : "网络";
-        return f;
-    }
-
-    /** 主动单点定位：阻塞后台线程最多 FIX_WAIT_MS；系统回调走主线程 Looper。 */
-    private SysFix activeFix() {
-        LocationManager lm;
+    // 部分 MTK 固件把 GPS 日期映射到 1024 周前。只在完全缺少开机时间戳时使用日期。
+    static long locationAgeMs(Location fix) {
         try {
-            lm = (LocationManager) ctx.getSystemService(Context.LOCATION_SERVICE);
-        } catch (Throwable t) {
-            return null;
-        }
-        if (lm == null) return null;
-        final CountDownLatch latch = new CountDownLatch(1);
-        final Location[] gpsGot = new Location[1];
-        final Location[] netGot = new Location[1];
-        final boolean[] gpsAsked = new boolean[1];
-        final boolean[] netAsked = new boolean[1];
-        LocationListener li = new LocationListener() {
-            public void onLocationChanged(Location loc) {
-                if (loc == null) return;
-                if (LocationManager.GPS_PROVIDER.equals(loc.getProvider())) {
-                    gpsGot[0] = loc;
-                    latch.countDown();
-                } else {
-                    Location prev = netGot[0];
-                    if (prev == null || loc.getTime() > prev.getTime()) netGot[0] = loc;
-                    if (!gpsAsked[0]) latch.countDown();   // 没挂 GPS 时，网络结果一到就走
+            if (android.os.Build.VERSION.SDK_INT >= 17) {
+                Object value = Location.class.getMethod("getElapsedRealtimeNanos").invoke(fix);
+                if (value instanceof Long) {
+                    long stamp = ((Long) value).longValue();
+                    if (stamp < 0) return -1L;
+                    if (stamp > 0) return SystemClock.elapsedRealtime() - stamp / 1000000L;
                 }
             }
-
-            public void onStatusChanged(String provider, int status, android.os.Bundle extras) {
-            }
-
-            public void onProviderEnabled(String provider) {
-            }
-
-            public void onProviderDisabled(String provider) {
-            }
-        };
-        boolean gpsOn = false, netOn = false;
-        try {
-            gpsOn = lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
-            netOn = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
-        } catch (Throwable ignored) {
+        } catch (Exception ignored) {
+            // API 17 以上但 ROM 未实现该方法时，继续使用受限的墙钟兜底。
         }
-        try {
-            if (gpsOn) {
-                lm.requestSingleUpdate(LocationManager.GPS_PROVIDER, li, Looper.getMainLooper());
-                gpsAsked[0] = true;
-            }
-        } catch (Throwable t) {
-            gpsAsked[0] = false;
-            hub.logPublic("WEA", "GPS 单点请求异常：" + t.getClass().getSimpleName());
-        }
-        try {
-            if (netOn) {
-                lm.requestSingleUpdate(LocationManager.NETWORK_PROVIDER, li, Looper.getMainLooper());
-                netAsked[0] = true;
-            }
-        } catch (Throwable t) {
-            netAsked[0] = false;
-        }
-        if (!gpsAsked[0] && !netAsked[0]) {
-            hub.logPublic("WEA", "主动定位未发起：GPS开=" + gpsOn + " 网络定位开=" + netOn);
-            return null;
-        }
-        hub.logPublic("WEA", "系统定位：last-known 不够新，主动单点定位（GPS="
-                + gpsAsked[0] + " 网络=" + netAsked[0] + "，最多等 "
-                + (FIX_WAIT_MS / 1000) + "s）");
-        try {
-            latch.await(FIX_WAIT_MS, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException ignored) {
-        }
-        try {
-            lm.removeUpdates(li);
-        } catch (Throwable ignored) {
-        }
-        Location r = gpsGot[0] != null ? gpsGot[0] : netGot[0];
-        hub.logPublic("WEA", "主动定位结束：GPS=" + (gpsGot[0] != null ? "有" : "无")
-                + " 网络=" + (netGot[0] != null ? "有" : "无")
-                + (r == null ? "（超时/无信号）" : ""));
-        return r == null ? null : toFix(r);
+        long stamp = fix.getTime();
+        long now = System.currentTimeMillis();
+        if (stamp <= 0 || !CarClock.isValid(now) || stamp > now) return -1L;
+        return now - stamp;
     }
 
-    /** v2.9.15：运行时权限检查（反射避开 API 19 编译期限制）。 */
-    private boolean hasPerm(String perm) {
-        try {
-            if (android.os.Build.VERSION.SDK_INT < 23) return true;
-            Object r = ctx.getClass().getMethod("checkSelfPermission", String.class)
-                    .invoke(ctx, perm);
-            return r instanceof Integer
-                    && ((Integer) r).intValue() == android.content.pm.PackageManager.PERMISSION_GRANTED;
-        } catch (Throwable t) {
-            return true;   // 查询失败不拦着，让定位调用自己报错
-        }
-    }
-
-    /** 权限 / 定位开关 / 高德位置状态，一行给诊断页和日志看。 */
-    private String locStatusLine() {
-        String fine = hasPerm(android.Manifest.permission.ACCESS_FINE_LOCATION) ? "有" : "无";
-        String coarse = hasPerm(android.Manifest.permission.ACCESS_COARSE_LOCATION) ? "有" : "无";
-        boolean gpsOn = false, netOn = false;
-        try {
-            LocationManager lm = (LocationManager) ctx.getSystemService(Context.LOCATION_SERVICE);
-            if (lm != null) {
-                gpsOn = lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
-                netOn = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
-            }
-        } catch (Throwable ignored) {
-        }
-        String amap = amapLocation(AMAP_FRESH_MS) != null ? "有" : "无";
-        return "权限 FINE=" + fine + " COARSE=" + coarse + " · 系统GPS=" + (gpsOn ? "开" : "关")
-                + " 网络定位=" + (netOn ? "开" : "关") + " · 高德位置=" + amap;
-    }
-
-    /** 保存上次真实定位："lon,lat,wallTimeMs,src"。 */
-    private void saveLastFix(double lon, double lat, String src) {
-        try {
-            prefs.setWeatherLastFix(lon + "," + lat + "," + System.currentTimeMillis() + ","
-                    + (src == null ? "" : src));
-        } catch (Throwable ignored) {
-        }
-    }
-
-    /** 读取上次真实定位（12 小时内）；不是 IP、不是手动城市。 */
-    private double[] lastRealFix(String[] srcOut) {
-        try {
-            String s = prefs.getWeatherLastFix();
-            if (s == null || s.length() == 0) return null;
-            String[] p = s.split(",");
-            if (p.length < 4) return null;
-            double lon = Double.parseDouble(p[0]);
-            double lat = Double.parseDouble(p[1]);
-            long at = Long.parseLong(p[2]);
-            long age = System.currentTimeMillis() - at;
-            if (age < 0 || age > LAST_FIX_MAX_AGE_MS) return null;
-            if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
-            if (srcOut != null && srcOut.length > 0) {
-                srcOut[0] = p[3] + "(上次定位)";
-            }
-            return new double[]{lon, lat};
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    private static boolean outOfChina(double lat, double lon) {
-        return lon < 72.004 || lon > 137.8347 || lat < 0.8293 || lat > 55.8271;
-    }
-
-    /** WGS-84 → GCJ-02（GPS 原始坐标 → 高德 regeo 用的火星坐标）。 */
-    private static double[] wgs84ToGcj02(double lon, double lat) {
-        double a = 6378245.0, ee = 0.00669342162296594323;
-        double dLat = transformLat(lon - 105.0, lat - 35.0);
-        double dLon = transformLon(lon - 105.0, lat - 35.0);
-        double radLat = lat / 180.0 * Math.PI;
-        double magic = Math.sin(radLat);
-        magic = 1 - ee * magic * magic;
-        double sqrtMagic = Math.sqrt(magic);
-        dLat = (dLat * 180.0) / ((a * (1 - ee)) / (magic * sqrtMagic) * Math.PI);
-        dLon = (dLon * 180.0) / (a / sqrtMagic * Math.cos(radLat) * Math.PI);
-        return new double[]{lon + dLon, lat + dLat};
-    }
-
-    private static double transformLat(double x, double y) {
-        double ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y
-                + 0.2 * Math.sqrt(Math.abs(x));
-        ret += (20.0 * Math.sin(6.0 * x * Math.PI) + 20.0 * Math.sin(2.0 * x * Math.PI))
-                * 2.0 / 3.0;
-        ret += (20.0 * Math.sin(y * Math.PI) + 40.0 * Math.sin(y / 3.0 * Math.PI))
-                * 2.0 / 3.0;
-        ret += (160.0 * Math.sin(y / 12.0 * Math.PI) + 320 * Math.sin(y * Math.PI / 30.0))
-                * 2.0 / 3.0;
-        return ret;
-    }
-
-    private static double transformLon(double x, double y) {
-        double ret = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y
-                + 0.1 * Math.sqrt(Math.abs(x));
-        ret += (20.0 * Math.sin(6.0 * x * Math.PI) + 20.0 * Math.sin(2.0 * x * Math.PI))
-                * 2.0 / 3.0;
-        ret += (20.0 * Math.sin(x * Math.PI) + 40.0 * Math.sin(x / 3.0 * Math.PI))
-                * 2.0 / 3.0;
-        ret += (150.0 * Math.sin(x / 12.0 * Math.PI) + 300.0 * Math.sin(x / 30.0 * Math.PI))
-                * 2.0 / 3.0;
-        return ret;
-    }
-
-    /** IP 定位（不需要权限，车机走热点/4G 时按出口 IP 判城市）。 */
-    private double[] ipLocation() {
-        String body = httpGet(URL_IP);
-        if (body == null) return null;
-        try {
-            JSONObject o = new JSONObject(body);
-            if (!"success".equals(o.optString("status"))) return null;
-            double lat = o.optDouble("lat", Double.NaN);
-            double lon = o.optDouble("lon", Double.NaN);
-            if (Double.isNaN(lat) || Double.isNaN(lon)) return null;
-            return new double[]{lon, lat};
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    /** 备用 IP 定位（第一个挂了才走这里）。 */
-    private double[] ipLocation2() {
-        String body = httpGet("https://ipapi.co/json/");
-        if (body == null) return null;
-        try {
-            JSONObject o = new JSONObject(body);
-            double lat = o.optDouble("latitude", Double.NaN);
-            double lon = o.optDouble("longitude", Double.NaN);
-            if (Double.isNaN(lat) || Double.isNaN(lon)) return null;
-            return new double[]{lon, lat};
-        } catch (Throwable t) {
-            return null;
-        }
+    private static boolean validCoordinates(double lat, double lon) {
+        return lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 && (lat != 0 || lon != 0);
     }
 
     private JSONObject regeo(double lon, double lat) {
@@ -808,7 +543,7 @@ public final class WeatherProvider {
 
     /* ---------- 解析 ---------- */
 
-    private boolean parseWeather(String body, String city) {
+    private boolean parseWeather(String body, String city, DataHub.Weather w) {
         try {
             JSONObject root = new JSONObject(body);
             if (!"1".equals(root.optString("status"))) return false;
@@ -820,48 +555,47 @@ public final class WeatherProvider {
             if (today == null) return false;
 
             JSONObject live = today.optJSONObject("live");
-            DataHub.Weather w = hub.weather;
-            synchronized (w) {
-                w.city = city == null ? "" : city;
-                w.text = live == null ? "" : live.optString("weather_name");
-                w.code = live == null ? -1 : parseInt(live.optString("weather_code"), -1);
-                w.temp = live == null ? Integer.MIN_VALUE
-                        : parseInt(live.optString("temperature"), Integer.MIN_VALUE);
-                w.reportTime = today.optString("report_time");
-                w.tempMax = Integer.MIN_VALUE;
-                w.tempMin = Integer.MIN_VALUE;
-                w.windDir = "";
-                w.windPower = "";
+            w.city = city == null ? "" : city;
+            w.text = live == null ? "" : live.optString("weather_name");
+            w.code = live == null ? -1 : parseInt(live.optString("weather_code"), -1);
+            w.temp = live == null ? Integer.MIN_VALUE
+                    : parseInt(live.optString("temperature"), Integer.MIN_VALUE);
+            w.reportTime = today.optString("report_time");
+            w.tempMax = Integer.MIN_VALUE;
+            w.tempMin = Integer.MIN_VALUE;
+            w.windDir = "";
+            w.windPower = "";
 
-                JSONArray fc = today.optJSONArray("forecast_data");
-                if (fc != null) {
-                    // daynight 0 = 白天，1 = 夜间；取白天那条的风向与温度区间
-                    for (int i = 0; i < fc.length(); i++) {
-                        JSONObject f = fc.optJSONObject(i);
-                        if (f == null) continue;
-                        if (i == 0 || f.optInt("daynight", 0) == 0) {
-                            w.windDir = f.optString("wind_direction_desc");
-                            w.windPower = f.optString("wind_power_desc");
-                            w.tempMax = parseInt(f.optString("max_temp"), Integer.MIN_VALUE);
-                            w.tempMin = parseInt(f.optString("min_temp"), Integer.MIN_VALUE);
-                        }
-                        if (f.optInt("daynight", 0) == 0) break;
+            JSONArray fc = today.optJSONArray("forecast_data");
+            if (fc != null) {
+                // daynight 0 = 白天，1 = 夜间；取白天那条的风向与温度区间
+                for (int i = 0; i < fc.length(); i++) {
+                    JSONObject f = fc.optJSONObject(i);
+                    if (f == null) continue;
+                    if (i == 0 || f.optInt("daynight", 0) == 0) {
+                        w.windDir = f.optString("wind_direction_desc");
+                        w.windPower = f.optString("wind_power_desc");
+                        w.tempMax = parseInt(f.optString("max_temp"), Integer.MIN_VALUE);
+                        w.tempMin = parseInt(f.optString("min_temp"), Integer.MIN_VALUE);
                     }
+                    if (f.optInt("daynight", 0) == 0) break;
                 }
-                w.updatedMs = SystemClock.elapsedRealtime();
-                w.fetchedAtMs = System.currentTimeMillis();
-                w.failMsg = "";
             }
-            return w.text != null && w.text.length() > 0;
+            w.updatedMs = SystemClock.elapsedRealtime();
+            w.fetchedAtMs = System.currentTimeMillis();
+            w.failMsg = "";
+            return w.ok() && !"null".equals(w.text);
         } catch (Throwable t) {
-            Log.w(TAG, "parse: " + t);
+            Log.w(TAG, "天气数据格式异常");
             return false;
         }
     }
 
     private static int parseInt(String s, int def) {
         try {
-            return (int) Float.parseFloat(s.trim());
+            float value = Float.parseFloat(s.trim());
+            if (Float.isNaN(value) || Float.isInfinite(value)) return def;
+            return (int) value;
         } catch (Throwable t) {
             return def;
         }
@@ -869,7 +603,7 @@ public final class WeatherProvider {
 
     /* ---------- HTTP ---------- */
 
-    private String httpGet(String url) {
+    String httpGet(String url) {
         String body = tryGet(url, false);
         if (body == null && url.startsWith("https://")) {
             // API 19 的 HttpsURLConnection 默认只谈到 TLSv1.0，个别网关会拒；这里补一枪 TLSv1.2
@@ -894,7 +628,7 @@ public final class WeatherProvider {
             }
             int code = c.getResponseCode();
             if (code != 200) {
-                Log.w(TAG, "http " + code + " " + url);
+                Log.w(TAG, "天气服务 HTTP " + code);
                 return null;
             }
             InputStream in = c.getInputStream();
@@ -905,7 +639,7 @@ public final class WeatherProvider {
             in.close();
             return new String(bo.toByteArray(), "UTF-8");
         } catch (Throwable t) {
-            Log.w(TAG, "get " + url + ": " + t);
+            Log.w(TAG, "天气连接失败 " + t.getClass().getSimpleName());
             return null;
         } finally {
             if (c != null) c.disconnect();
@@ -914,47 +648,71 @@ public final class WeatherProvider {
 
     /* ---------- 缓存（跨重启） ---------- */
 
-    private void persistCache() {
+    private void persistCache(DataHub.Weather w, boolean manual) {
         try {
-            DataHub.Weather w = hub.weather;
             JSONObject o = new JSONObject();
-            synchronized (w) {
-                o.put("city", w.city);
-                o.put("text", w.text);
-                o.put("code", w.code);
-                o.put("temp", w.temp);
-                o.put("tmax", w.tempMax);
-                o.put("tmin", w.tempMin);
-                o.put("wind", w.windDir);
-                o.put("power", w.windPower);
-                o.put("rt", w.reportTime);
-                o.put("at", w.fetchedAtMs);
-            }
-            prefs.setWeatherCache(o.toString());
-        } catch (Throwable ignored) {
+            o.put("source", w.source);
+            o.put("adcode", w.adcode);
+            o.put("city", w.city);
+            o.put("text", w.text);
+            o.put("code", w.code);
+            o.put("temp", w.temp);
+            o.put("tmax", w.tempMax);
+            o.put("tmin", w.tempMin);
+            o.put("wind", w.windDir);
+            o.put("power", w.windPower);
+            o.put("rt", w.reportTime);
+            o.put("at", w.fetchedAtMs);
+            prefs.setWeatherCache(manual, o.toString());
+        } catch (org.json.JSONException e) {
+            hub.logPublic("WEA", "缓存写入失败");
         }
     }
 
-    private void restoreCache() {
-        String s = prefs.getWeatherCache();
-        if (s == null || s.length() == 0) return;
+    private void restoreCache(long now) {
+        int manual = manualCityAdcode();
+        String json = prefs.getWeatherCache(manual > 0);
+        if (json == null || json.isEmpty()) return;
         try {
-            JSONObject o = new JSONObject(s);
-            DataHub.Weather w = hub.weather;
-            synchronized (w) {
-                w.city = o.optString("city");
-                w.text = o.optString("text");
-                w.code = o.optInt("code", -1);
-                w.temp = o.optInt("temp", Integer.MIN_VALUE);
-                w.tempMax = o.optInt("tmax", Integer.MIN_VALUE);
-                w.tempMin = o.optInt("tmin", Integer.MIN_VALUE);
-                w.windDir = o.optString("wind");
-                w.windPower = o.optString("power");
-                w.reportTime = o.optString("rt");
-                w.fetchedAtMs = o.optLong("at", 0L);
-                w.updatedMs = SystemClock.elapsedRealtime();
+            JSONObject o = new JSONObject(json);
+            DataHub.Weather w = new DataHub.Weather();
+            w.source = o.optString("source", "");
+            w.adcode = o.optInt("adcode", 0);
+            w.city = o.optString("city", "");
+            w.text = o.optString("text", "");
+            w.temp = o.optInt("temp", Integer.MIN_VALUE);
+            w.fetchedAtMs = o.optLong("at", 0L);
+            if (!w.ok() || w.city.isEmpty() || !CarClock.isValid(w.fetchedAtMs)
+                    || w.fetchedAtMs > now || now - w.fetchedAtMs >= STALE_MS) {
+                hub.logPublic("WEA", "跳过过期或无效天气缓存");
+                return;
             }
-        } catch (Throwable ignored) {
+            if (manual > 0) {
+                if (w.source.isEmpty() && manual == prefs.legacyWeatherAdcode()
+                        && w.city.equals(manualCityName())) {
+                    w.source = "manual";
+                    w.adcode = manual;
+                }
+                if (!"manual".equals(w.source) || manual != w.adcode) return;
+            } else if (w.adcode <= 0 || !("gps".equals(w.source) || "amap".equals(w.source)
+                    || "network".equals(w.source))) {
+                // 旧版可能缓存了运营商出口城市，只在设置页提示用户核对。
+                hub.weather.failMsg = "待定位（旧天气 " + w.city + " " + w.temp + "°）";
+                hub.logPublic("WEA", "旧天气来源未核实，等待本机定位");
+                return;
+            }
+            w.code = o.optInt("code", -1);
+            w.tempMax = o.optInt("tmax", Integer.MIN_VALUE);
+            w.tempMin = o.optInt("tmin", Integer.MIN_VALUE);
+            w.windDir = o.optString("wind", "");
+            w.windPower = o.optString("power", "");
+            w.reportTime = o.optString("rt", "");
+            w.updatedMs = SystemClock.elapsedRealtime() - (now - w.fetchedAtMs);
+            w.cached = true;
+            hub.weather.copyFrom(w);
+            hub.logPublic("WEA", "恢复缓存 来源=" + w.source + " adcode=" + w.adcode);
+        } catch (org.json.JSONException e) {
+            hub.logPublic("WEA", "忽略损坏的天气缓存");
         }
     }
 }

@@ -24,6 +24,7 @@ public final class Prefs {
 
     private static final String K_SCENES = "scenes";
     private static final String K_NAV_MODE = "navWallpaperMode";
+    private static final String K_NAVI_VOICE_VOLUME = "naviVoiceVolume";
 
     /** 高德控制目标包（X 结束导航 / 回家 / 公司 / 压后台）。默认官方车机版。 */
     private static final String K_AMAP_PKG = "amapControlPkg";
@@ -270,6 +271,14 @@ public final class Prefs {
         sp.edit().putBoolean(K_NAV_MODE, on).apply();
     }
 
+    public boolean getNaviVoiceVolumeFollow() {
+        return sp.getBoolean(K_NAVI_VOICE_VOLUME, true);
+    }
+
+    public void setNaviVoiceVolumeFollow(boolean on) {
+        sp.edit().putBoolean(K_NAVI_VOICE_VOLUME, on).apply();
+    }
+
     /* ---------- 导航/巡航信息显示开关（v2.4.4，两个主页分别控制） ---------- */
 
     private static final String K_NAVINFO_CARDS = "navInfoCards";
@@ -382,7 +391,7 @@ public final class Prefs {
     private static final String K_WEA_MANUAL_ADCODE = "weaManualAdcode";
     private static final String K_WEA_MANUAL_NAME = "weaManualName";
     private static final String K_WEA_ADCODE = "weaAdcode";
-    private static final String K_WEA_CITY = "weaCity";
+    private static final String K_WEA_MANUAL_CACHE = "weaManualCache";
     private static final String K_WEA_CACHE = "weaCache";
 
     /** 用户手动指定的城市（0 = 自动定位）。 */
@@ -399,30 +408,20 @@ public final class Prefs {
                 .putString(K_WEA_MANUAL_NAME, name == null ? "" : name).apply();
     }
 
-    /** 最近一次解析成功、且天气接口认的 adcode（定位失败时的兜底）。 */
-    public int getWeatherAdcode() {
+    /** 旧版手动与自动共用一个快照。只在迁移时读取旧行政区码。 */
+    int legacyWeatherAdcode() {
         return sp.getInt(K_WEA_ADCODE, 0);
     }
 
-    public void setWeatherAdcode(int adcode) {
-        sp.edit().putInt(K_WEA_ADCODE, adcode).apply();
-    }
-
-    public String getWeatherCity() {
-        return sp.getString(K_WEA_CITY, "");
-    }
-
-    public void setWeatherCity(String city) {
-        sp.edit().putString(K_WEA_CITY, city == null ? "" : city).apply();
-    }
-
-    /** 上次成功的天气快照（JSON），冷启动先拿它垫着，不用干等网络。 */
-    public String getWeatherCache() {
+    String getWeatherCache(boolean manual) {
+        if (manual && sp.contains(K_WEA_MANUAL_CACHE)) {
+            return sp.getString(K_WEA_MANUAL_CACHE, "");
+        }
         return sp.getString(K_WEA_CACHE, "");
     }
 
-    public void setWeatherCache(String json) {
-        sp.edit().putString(K_WEA_CACHE, json == null ? "" : json).apply();
+    void setWeatherCache(boolean manual, String json) {
+        sp.edit().putString(manual ? K_WEA_MANUAL_CACHE : K_WEA_CACHE, json).apply();
     }
 
     /* ---------- v2.9.15：上一次真实定位（高德/GPS/网络，非 IP），跨重启兜底 ---------- */

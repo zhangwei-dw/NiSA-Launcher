@@ -80,6 +80,7 @@ public class NavZone extends FrameLayout {
     private final LaneStripView laneRow;
     private final TextView laneTip;
     private final TmcBarView tmcBar;
+    private DataHub displayHub;
 
     private Listener listener;
     private int lastNavIconRes = Integer.MIN_VALUE;
@@ -213,6 +214,7 @@ public class NavZone extends FrameLayout {
      * 且都在本方法末尾照常每帧执行（不能因为导航条隐藏就跳过）。
      */
     public void updateNav(DataHub hub) {
+        displayHub = hub;
         if (!userEnabled) return;          // 用户关掉了这一页的导航信息
         DataHub.Guide g = hub.guide;
         boolean navigating = hub.navigating();
@@ -269,13 +271,12 @@ public class NavZone extends FrameLayout {
                 Ui.setText(navDist, sb.toString());
             }
         } else if (vis > 0) {
-            /* 巡航态：有路名才更新；没有就保留上一帧，绝不写「未导航」占位。 */
-            String road = g.cruiseRoadFresh() && n(g.cruiseRoad).length() > 0
-                    ? g.cruiseRoad : n(g.curRoad);
-            if (road.length() > 0) {
+            /* 退出导航后即使新路名还没到，也要撤掉上一个路口的转向。 */
+            String road = g.currentRoad();
+            if (road.length() > 0 || hub.cruising()) {
                 setNavIcon(IconAssets.hero(9));
-                Ui.setText(navAct, road);
-                Ui.setText(navDist, "巡航中");
+                Ui.setText(navAct, road.length() > 0 ? road : "巡航中");
+                Ui.setText(navDist, road.length() > 0 ? "巡航中" : "");
             }
         }
 
@@ -291,6 +292,12 @@ public class NavZone extends FrameLayout {
         updateLamp(hub);
         updateTmc(hub, navigating);
         syncLeftStack();
+    }
+
+    @Override
+    protected void dispatchDraw(android.graphics.Canvas canvas) {
+        super.dispatchDraw(canvas);
+        lamp.logDisplay(displayHub, getParent() instanceof NavPanels ? "信息" : "卡片", userEnabled, laneRow);
     }
 
     /* ================= v2.4.0：导航条可见性状态机 ================= */
@@ -401,6 +408,7 @@ public class NavZone extends FrameLayout {
     }
 
     private int navState = ST_IDLE;
+    private long lastContentGeneration;
     private long lastContentAt;
     private long stoppedSince;
 
@@ -418,16 +426,7 @@ public class NavZone extends FrameLayout {
     private int navVisibility(DataHub hub, DataHub.Guide g) {
         long now = android.os.SystemClock.elapsedRealtime();
 
-        boolean hasNav = g.fresh() && (g.icon > 0 || g.routeRemainDis > 0);
-        boolean hasCruise = g.cruiseRoadFresh() && g.cruiseRoad != null && g.cruiseRoad.length() > 0;
-        /* 10019 的显式状态作为第三路进入条件。
-         * v2.8.0 修正：只认 15(导航中)，不再认 40(巡航)。
-         * 根因：高德停车时也一直报 40，但启动头两分钟不推路名（实测 60021 每分钟仅 1 次），
-         * 于是导航条整条被显示、文案却停在构造时的初始值「未在导航 / 点击进入导航」。
-         * 巡航只要真有路名，会由下面的 hasCruise 触发，不受这条影响。 */
-        boolean amapActive = g.amapState == 15
-                && now - g.amapStateAt < 60000L;
-        boolean hasContent = hasNav || hasCruise || amapActive;
+        boolean hasContent = g.hasRoute() || g.currentRoad().length() > 0;
 
         /* 车在不在动：诊断通道的实时车速（2 秒轮询）优先；
          * v2.4.3 修正：guide.curSpeed 是**最后一帧**的高德车速，断流后会一直停在旧值，
@@ -438,11 +437,13 @@ public class NavZone extends FrameLayout {
 
         if (hasContent) {
             navState = ST_ACTIVE;
+            lastContentGeneration = g.amapGeneration;
             lastContentAt = now;
             stoppedSince = 0;
             return 1;
         }
-        if (navState == ST_IDLE) return -1;
+        // 短暂断流时保留路名，换高德后不能沿用上个安装包的道路和箭头。
+        if (navState == ST_IDLE || lastContentGeneration != g.amapGeneration) return -1;
 
         /* ---- 已激活但没有新内容：先看车还动不动 ---- */
         if (accOff) {

@@ -37,7 +37,10 @@ public final class TrafficSignal {
     public static int navigationDirection(int icon) {
         if (icon == 2) return LEFT;
         if (icon == 3) return RIGHT;
-        if (icon == 8 || icon == 9) return STRAIGHT;
+        /* v3.6.2：8 是掉头（不是直行，见 IconAssets.hero 证据）。
+         * 掉头灯不属于左/直/右任何一栏，返回 UNKNOWN 不参与灯牌强调，
+         * 否则掉头时会把"直行灯"错标成本次方向。 */
+        if (icon == 9) return STRAIGHT;
         return UNKNOWN;
     }
 

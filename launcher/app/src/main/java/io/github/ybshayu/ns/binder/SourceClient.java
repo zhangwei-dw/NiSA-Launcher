@@ -43,6 +43,19 @@ public final class SourceClient {
     public static final int SRC_RADIO = 1;
     public static final int SRC_USB_MUSIC = 2;
     public static final int SRC_BT_MUSIC = 4;
+    private static final int SRC_BT_PHONE = 5;
+    private static final int SRC_VOICE = 11;
+    private static final int SRC_VOICE_REMINDER = 14;
+    private static final int SRC_CARLIFE_VR = 19;
+    private static final int SRC_CARLIFE_PHONE = 20;
+    private static final int SRC_CARPLAY_SIRI = 21;
+    private static final int SRC_CARPLAY_PHONE = 22;
+
+    public static boolean isCallOrVoice(int src) {
+        return src == SRC_BT_PHONE || src == SRC_VOICE || src == SRC_VOICE_REMINDER
+                || src == SRC_CARLIFE_VR || src == SRC_CARLIFE_PHONE
+                || src == SRC_CARPLAY_SIRI || src == SRC_CARPLAY_PHONE;
+    }
 
     private final IBinder svc;
 

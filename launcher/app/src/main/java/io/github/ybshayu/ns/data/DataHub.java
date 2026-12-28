@@ -1,6 +1,7 @@
 package io.github.ybshayu.ns.data;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Bitmap;
 import android.os.Handler;
@@ -43,6 +44,39 @@ public final class DataHub {
         public int status = -99;
         public int redLeft, greenLast, dir, waitRound;
         public long updatedMs;
+        private long countdownAt;
+        private long settleUntil;
+        public boolean routeBacked;
+        public int framesRoute, framesCruise;
+
+        /* v3.9.3：补丁帧统计。
+         *
+         * 2026-12 换上「已导入巡航补丁」的改签名高德后，巡航时也会收到 60073，
+         * 但这条广播和导航时高德自己发的是**同一个 KEY_TYPE**，NiSA 侧混在一起
+         * 收。若两路同时到达且灯态不同，界面就会跳变——而旧日志根本区分不了。
+         *
+         * 判据：补丁帧一定带 lightsData（原包从不发）。所以
+         *   framesPatched > 0  改包补丁生效
+         *   framesVanilla > 0  原厂广播仍在（导航态），两路并存
+         *   conflictCount      两路灯态打架的次数
+         */
+        public int framesPatched, framesVanilla, conflictCount;
+        public int sourceSwitches;
+        public int prevFrameDirection;
+        /** 最近一帧补丁帧的灯数（lightsCount），-1 表示还没见过补丁帧。 */
+        public int lastPatchedCount = -1;
+        /** 最近一次补丁帧的 lightsData 原文（已解析失败时保留原文便于排查）。 */
+        public String lastPatchedJson;
+        /** 上一帧来源，用来识别「两路交替」而不是「两路同时」。 */
+        public boolean lastFramePatched;
+        /** 上一帧灯态，冲突判定用。 */
+        public int prevStatus = -99;
+        public long prevStatusAt;
+        /* v3.10.0：改包补丁的 60073 走 CameraLightInfo 协议：
+         * status 0=红、1/2=绿（原厂导航帧则是 1=红、4=绿），dir 1/2/3=左/直/右。
+         * 补丁帧带 lightsData，必须和原厂帧分开解析，不能再把 1 当成红灯。 */
+        public TrafficSignal[] patchSignals = TrafficSignal.EMPTY;
+        public boolean patched;
         // 灯灭（status=-99）或引导段切换的时刻，UI 拿它做极短冷却。
         // v2.1.7：实车统计（66 次过路口）证明下一盏灯中位 2.5 秒就到，
         // 原来的 8 秒冷却会把 97% 的「下一个路口」吞掉，现降为 1 秒，
@@ -61,7 +95,7 @@ public final class DataHub {
          * 4.6 s worst-case frame gap.
          */
         public boolean fresh() {
-            return SystemClock.elapsedRealtime() - updatedMs < 10000;
+            return updatedMs > 0 && SystemClock.elapsedRealtime() - updatedMs < TrafficLightMux.MAX_AGE_MS;
         }
 
         /**
@@ -82,40 +116,16 @@ public final class DataHub {
          * 3 s offset is the real-car calibration.
          */
         public int leftNow() {
-            int base;
-            if (status == 1) base = redLeft;
-            else if (status == 4) base = redLeft > 0 ? redLeft : greenLast;
-            else base = 0;
-            if (base <= 0) return 0;
-            long elapsed = (SystemClock.elapsedRealtime() - updatedMs) / 1000;
-            return (int) Math.max(0, base - elapsed - 3);
+            if (!fresh() || (status != 1 && status != 4)) return 0;
+            int base = status == 4 && redLeft <= 0 ? greenLast : redLeft;
+            if (patched) base = patchSignals.length == 0 ? 0 : patchSignals[0].seconds;
+            long start = countdownAt > 0 ? countdownAt : updatedMs;
+            long elapsed = (SystemClock.elapsedRealtime() - start) / 1000;
+            int lead = patched ? 0 : TrafficLightMux.STANDARD_LEAD_SECONDS;
+            return (int) Math.max(0, base - elapsed - lead);
         }
     }
 
-    /**
-     * v2.9.19：巡航补丁「多方向灯组」快照容器。
-     *
-     * <p>高德「已导入巡航补丁」版本在 60073 广播里额外带 {@code lightsData}
-     * （JSON 数组）、{@code lightsCount}，空灯组时带 {@code clearLights} /
-     * {@code EXTRA_CLEAR_LIGHTS}。这一层曾经在 v1.0.4 存在，后来被删；
-     * 本次按 v1.0.4 反编译语义原样恢复，字段与门控保持一致：
-     * 10 秒新鲜度、清空后 1 秒冷却，倒计时由本地按 elapsedRealtime 推算。
-     */
-    public static final class TrafficLights {
-        public TrafficSignal[] list = TrafficSignal.EMPTY;
-        public long updatedMs;
-        public long clearedAt;
-
-        public boolean fresh() {
-            return SystemClock.elapsedRealtime() - updatedMs < 10000;
-        }
-
-        public boolean visible() {
-            long now = SystemClock.elapsedRealtime();
-            boolean cooling = clearedAt > 0 && now - clearedAt < 1000;
-            return fresh() && list != null && list.length > 0 && !cooling;
-        }
-    }
 
     /** v3.3.3: 13011 TMC segment - traffic conditions on the route ahead. */
     public static final class TmcSeg {
@@ -138,6 +148,7 @@ public final class DataHub {
 
     /** 10001 navigation guide (also delivered while cruising). */
     public static final class Guide {
+        public volatile long amapGeneration; // 仅在更换高德安装包时改变，短暂断流不影响它
         public String curRoad = "";
         public String nextRoad = "";
         public String nextNextRoad = "";
@@ -152,17 +163,32 @@ public final class DataHub {
         public int roundaboutNum = 0;                    // ROUNG_ABOUT_NUM 环岛第几个出口（1~10）
         public long updatedMs;
         public boolean fresh() {
-            return SystemClock.elapsedRealtime() - updatedMs < 30000;
+            return updatedMs > 0 && SystemClock.elapsedRealtime() - updatedMs < 30000;
+        }
+        public boolean hasRoute() {
+            return fresh() && routePresent(routeRemainDis, routeAllDis, routeRemainTime,
+                    icon, segRemainDis, nextRoad);
+        }
+        private static boolean routePresent(int distance, int total, int time, int icon,
+                                            int segment, String next) {
+            if (distance > 0) return true;
+            if (icon <= 0 || icon == 15) return false;
+            return total > 0 || (distance < 0 && (time > 0 || (segment > 0 && n(next).length() > 0)));
+        }
+        public String currentRoad() {
+            if (cruiseRoadFresh() && cruiseRoad.length() > 0
+                    && (cruiseRoadAt >= updatedMs || curRoad.length() == 0)) return cruiseRoad;
+            return fresh() ? curRoad : "";
         }
         // ---- v2.6.0: cruise-mode extras (60021 + 10019, real-car verified) ----
         public String cruiseRoad = "";  // 60021 curRoadName; cruises only
         public long cruiseRoadAt;
-        public int amapState = -1;      // 10019 EXTRA_STATE: 40 cruising / 15 navigating
+        public int amapState = -1;      // 40 is an alive signal, also seen during navigation.
         public long amapStateAt;
-        /** 10019 recently said "cruising" (Amap alive, no destination). */
+        private long lastCruiseAt;
+        /** Recent cruise activity. An actual route takes precedence over this signal. */
         public boolean cruiseActive() {
-            return amapState == 40
-                    && SystemClock.elapsedRealtime() - amapStateAt < 60000;
+            return lastCruiseAt > 0 && SystemClock.elapsedRealtime() - lastCruiseAt < 60000;
         }
         /**
          * 最近收到过 60021 巡航帧（**只看时间戳**）。
@@ -170,7 +196,7 @@ public final class DataHub {
          * 判据只负责时间戳，**空路名由调用点自己判断**；本项目的调用点都带长度检查。
          */
         public boolean cruiseRoadFresh() {
-            return SystemClock.elapsedRealtime() - cruiseRoadAt < 30000;
+            return cruiseRoadAt > 0 && SystemClock.elapsedRealtime() - cruiseRoadAt < 30000;
         }
         /** Camera/e-eye warning still worth showing (cruise + navigation). */
         public boolean cameraFresh() {
@@ -259,6 +285,13 @@ public final class DataHub {
         public int[] diagDoors = {-1, -1, -1, -1, -1}; // FL,FR,RL,RR,trunk raw
         public int lights = -1;                      // raw lights bitfield
         public boolean diagOnline, doorsKnown;
+
+        /** 诊断灯光优先，只有收到过 ILL 才能用它推断开关状态。 */
+        private synchronized Boolean headlightsOn() {
+            if (lights >= 0) return lights != 0;
+            if (illKnown) return beamLight || rearLight || frontFog;
+            return null;
+        }
     }
 
     /**
@@ -275,43 +308,66 @@ public final class DataHub {
         public int tempMax = Integer.MIN_VALUE, tempMin = Integer.MIN_VALUE;
         public String windDir = "", windPower = "";
         public String reportTime = "";    // 接口给的数据时间
-        public long updatedMs;            // 本地取到的时刻（开机计时）
+        // 按开机计时折算的获取时刻。上次开机保存的缓存可以早于本次开机（负数）。
+        public long updatedMs = Long.MIN_VALUE;
         public long fetchedAtMs;          // 本地取到的时刻（墙钟，跨重启判过期）
         public boolean loading;
         public String failMsg = "";
-        /** v2.9.5：最近一次拿到天气时用的定位来源（高德 / GPS / 网络 / IP(ipapi.co) / 手动）。 */
-        public volatile String locSrc = "";
+        public int adcode;
+        public String source = "";
+        public boolean cached;
 
         /** 有可显示的天气内容。 */
         public boolean ok() {
             return text != null && text.length() > 0 && temp != Integer.MIN_VALUE;
         }
 
+        public String unavailableHint() {
+            if (loading) return "天气获取中…";
+            if (WeatherProvider.WAIT_CLOCK.equals(failMsg)) return failMsg;
+            if (WeatherProvider.WAIT_POSITION.equals(failMsg)) return "等待定位 · 点此重试";
+            if (WeatherProvider.NO_NETWORK.equals(failMsg)) return "等待联网 · 点此重试";
+            return "暂无天气 · 点此重试";
+        }
+
         /** 还值得显示（数据没过期）。 */
         public boolean usable() {
+            return usableAt(System.currentTimeMillis(), SystemClock.elapsedRealtime());
+        }
+
+        boolean usableAt(long now, long elapsedMs) {
             if (!ok()) return false;
-            long now = System.currentTimeMillis();
-            // 车机时钟没对时的时候（比如停在 1970），墙钟判断会永远"过期"，
-            // 这时退化成"本次开机内取到的就算数"。
-            if (now < 1600000000000L) {
-                return SystemClock.elapsedRealtime() - updatedMs < WeatherProvider.STALE_MS;
+            // 系统日期回跳时，只沿用本进程已经核实过有效期的快照。
+            if (!CarClock.isValid(now) || !CarClock.isValid(fetchedAtMs)) {
+                if (updatedMs == Long.MIN_VALUE) return false;
+                long elapsed = elapsedMs - updatedMs;
+                return elapsed >= 0 && elapsed < WeatherProvider.STALE_MS;
             }
-            return fetchedAtMs > 0 && now - fetchedAtMs < WeatherProvider.STALE_MS;
+            return now >= fetchedAtMs && now - fetchedAtMs < WeatherProvider.STALE_MS;
+        }
+
+        /** 主线程一次发布完整天气，所有页面共享同一份快照。 */
+        void copyFrom(Weather other) {
+            city = other.city;
+            text = other.text;
+            code = other.code;
+            temp = other.temp;
+            tempMax = other.tempMax;
+            tempMin = other.tempMin;
+            windDir = other.windDir;
+            windPower = other.windPower;
+            reportTime = other.reportTime;
+            updatedMs = other.updatedMs;
+            fetchedAtMs = other.fetchedAtMs;
+            failMsg = other.failMsg;
+            adcode = other.adcode;
+            source = other.source;
+            cached = other.cached;
         }
 
         public void clear() {
-            city = "";
-            text = "";
-            code = -1;
-            temp = Integer.MIN_VALUE;
-            tempMax = Integer.MIN_VALUE;
-            tempMin = Integer.MIN_VALUE;
-            windDir = "";
-            windPower = "";
-            reportTime = "";
-            updatedMs = 0;
-            fetchedAtMs = 0;
-            locSrc = "";
+            copyFrom(new Weather());
+            loading = false;
         }
     }
 
@@ -324,19 +380,31 @@ public final class DataHub {
     }
 
     public final TrafficLight tl = new TrafficLight();
-    /** v2.9.19：巡航补丁多方向灯组（与 tl 单灯链路并存，UI 优先读它）。 */
-    public final TrafficLights lights = new TrafficLights();
     public final Tmc tmc = new Tmc();
     public final Guide guide = new Guide();
     public volatile Lane[] lanes = new Lane[0];
     /** v1.9.29：车道帧到达时的引导段快照（见 {@link #laneLive(boolean)}）。 */
     public volatile String laneCurRoad = "", laneNextRoad = "";
+    private boolean laneRouteBacked, laneRouteKnown;
+    private static final long GUIDE_BATCH_MS = 100;
+    // 12-23 路口：巡航先到 23/98 ms，导航先到 232 ms。与旧引导去重分开计时。
+    private static final long LANE_GUIDE_BATCH_MS = 500;
+    private static final long LANE_UNAVAILABLE_GRACE_MS = 1500;
+    private static final long ROUTE_END_GRACE_MS = 1500;
+    private long routeStartedAt, routeEndedAt;
+    private boolean laneAwaitingGuide;
+    private long laneUnavailableAt;
+    private int laneFrames, laneValidFrames, laneDisabledFrames, laneInvalidFrames;
+    private final TrafficLightMux trafficLightMux = new TrafficLightMux();
+    private String lastNavigationPresentation = "";
+    private String amapWindow = "未知";
+    private String amapGuidance = "未知";
 
     /**
      * v1.9.30：高德 10001 里的车辆经纬度（CAR_LATITUDE/CAR_LONGITUDE）。
      *
-     * <p>天气跟随城市优先用它：高德自己就在用这个位置，比系统 GPS/IP 更可靠。
-     * 只存快照，不触发 UI 刷新；由 WeatherProvider 轮询。
+     * <p>天气跟随城市优先用它：高德自己就在用这个位置，与高德的城市查询使用同一坐标系。
+     * 保存快照。天气正在等待定位时，新位置可触发一次检查。
      */
     public static final class CarPos {
         public double lat = Double.NaN, lon = Double.NaN;
@@ -370,6 +438,7 @@ public final class DataHub {
     private int curSource = 4;
     public final Car car = new Car();
     public final Conn conn = new Conn();
+    public final CarClock clock = new CarClock();
     public final Weather weather = new Weather();
 
     // ---------------------------------------------------------------- listeners
@@ -393,6 +462,7 @@ public final class DataHub {
     private SettingsProvider settingsProvider;
     private WeatherProvider weatherProvider;
     private Prefs prefs;
+    private final NaviVolumeBridge naviVolumeBridge;
     private boolean started;
 
     // music de-bounce (v2.4.0: dual channels used to flap the title every few
@@ -413,6 +483,7 @@ public final class DataHub {
         prefs = new Prefs(ctx);
         /* v2.9.18：开机即还原 USB 随机播放偏好，配合 ensureUsbShuffle 在 U 盘挂载后补发。 */
         usbShuffleOn = prefs.getUsbShuffle();
+        naviVolumeBridge = new NaviVolumeBridge(ctx, prefs.getNaviVoiceVolumeFollow());
     }
 
     public static synchronized DataHub get(Context c) {
@@ -429,12 +500,18 @@ public final class DataHub {
         a2dpReceiver = new A2dpMusicReceiver(this);
         IntentFilter filter = new IntentFilter();
         filter.addAction(ANaviReceiver.ACTION);
-        filter.addAction(A2dpMusicReceiver.ACTION_METADATA);
-        filter.addAction(A2dpMusicReceiver.ACTION_PLAYSTATUS);
         try {
             ctx.registerReceiver(naviReceiver, filter);
-            ctx.registerReceiver(a2dpReceiver, filter);
-        } catch (Throwable ignored) {
+        } catch (Throwable failure) {
+            fl().log("ANAVI", "高德广播注册失败 " + failure);
+        }
+        IntentFilter musicFilter = new IntentFilter();
+        musicFilter.addAction(A2dpMusicReceiver.ACTION_METADATA);
+        musicFilter.addAction(A2dpMusicReceiver.ACTION_PLAYSTATUS);
+        try {
+            ctx.registerReceiver(a2dpReceiver, musicFilter);
+        } catch (Throwable failure) {
+            fl().log("BTM", "音乐广播注册失败 " + failure);
         }
 
         vehicleProvider = new VehicleProvider(this, main);
@@ -454,6 +531,7 @@ public final class DataHub {
         connectBtMusic();
         connectExtraSources();
         main.postDelayed(keyTypeDump, 60000);
+        main.postDelayed(navigationTick, 1000);
         /* v2.1.5：服务层看门狗（首次巡检在 30 秒后，给各 provider 自己连接的时间） */
         main.removeCallbacks(healthTick);
         main.postDelayed(healthTick, HEALTH_MS);
@@ -464,6 +542,9 @@ public final class DataHub {
         public void run() {
             if (!started) return;
             synchronized (keyTypeCounts) {
+                fl().log("ANAVI", "60s 关键帧 10001=" + keyCount(10001)
+                        + " 60021=" + keyCount(60021) + " 60073=" + keyCount(60073)
+                        + " 13012=" + keyCount(13012) + " 总数=" + anaviTotal);
                 if (anaviTotal > 0) {
                     StringBuilder sb = new StringBuilder();
                     java.util.List<java.util.Map.Entry<Integer, Integer>> list =
@@ -484,11 +565,43 @@ public final class DataHub {
                         if (shown >= 12) break;
                     }
                     fl().log("ANAVI", "60s KEY_TYPE 直方图 (总" + anaviTotal + "): " + sb);
+                    synchronized (tl) {
+                        fl().log("TL", "帧来源 有路线=" + tl.framesRoute
+                                + " 无路线=" + tl.framesCruise
+                                + " 当前" + (tl.routeBacked ? "有路线" : "无路线"));
+                        /* v3.9.3：补丁生效情况 + 双路冲突。
+                         * 一行看完：补丁帧有没有涨、原厂帧还在不在、打架几次。 */
+                        fl().log("TLP", "多灯协议帧=" + tl.framesPatched
+                                + " 标准单灯帧=" + tl.framesVanilla
+                                + " 来源交替=" + tl.sourceSwitches
+                                + " 按导航方向推断冲突=" + tl.conflictCount
+                                + " 最近灯数=" + tl.lastPatchedCount
+                                + " 高德状态=" + guide.amapState
+                                + " 高德窗口=" + amapWindow + " 最近引导状态=" + amapGuidance);
+                    }
                     keyTypeCounts.clear();
                     anaviTotal = 0;
                 }
             }
+            logNavigationPresentation(true);
             main.postDelayed(this, 60000);
+        }
+    };
+
+    private int keyCount(int keyType) {
+        Integer count = keyTypeCounts.get(Integer.valueOf(keyType));
+        return count == null ? 0 : count.intValue();
+    }
+
+    private final Runnable navigationTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!started) return;
+            refreshAmapGeneration();
+            checkBackgroundSetting();
+            if (refreshTrafficLightSelection()) notifyNav();
+            logNavigationPresentation(false);
+            main.postDelayed(this, 1000);
         }
     };
 
@@ -875,6 +988,7 @@ public final class DataHub {
 
         Music before = now;
         curSource = src;
+        if (SourceClient.isCallOrVoice(src)) naviVolumeBridge.reset("通话或语音接管 音源=" + src);
         switch (src) {
             case SourceClient.SRC_RADIO:
                 now = radioSlot;
@@ -1517,10 +1631,15 @@ public final class DataHub {
     }
 
     public void stop() {
+        naviVolumeBridge.reset("桌面停止");
+        main.removeCallbacks(showSettledCountdown);
+        main.removeCallbacks(expireDisabledLanes);
         if (!started) return;
         started = false;
         main.removeCallbacks(btRetryTask);
         main.removeCallbacks(healthTick);
+        main.removeCallbacks(navigationTick);
+        main.removeCallbacks(dayNightRetry);
         /* v2.8.0：注销多音源回调，否则服务端会一直往死掉的 stub 推 */
         main.removeCallbacks(arbTick);
         if (radioClient != null) {
@@ -1544,6 +1663,9 @@ public final class DataHub {
         lastRepairMs.clear();
         try {
             ctx.unregisterReceiver(naviReceiver);
+        } catch (Throwable ignored) {
+        }
+        try {
             ctx.unregisterReceiver(a2dpReceiver);
         } catch (Throwable ignored) {
         }
@@ -1584,12 +1706,13 @@ public final class DataHub {
     private volatile boolean uiMuted;
 
     public void setUiMuted(boolean m) {
+        if (uiMuted != m) fl().log("NAV_UI", m ? "NiSA 离开前台" : "NiSA 回到前台");
         uiMuted = m;
     }
 
     /** Unmute + one full UI refresh pass (call from onResume). */
     public void notifyAllUi() {
-        uiMuted = false;
+        setUiMuted(false);
         notifyNav();
         notifyMusic();
         notifyCar();
@@ -1604,75 +1727,228 @@ public final class DataHub {
 
     // ---------------------------------------------------------------- writers (called by receivers/providers)
 
-    // v2.5.0: commit immediately (low latency), but swallow a flip-back to the
-    // previous state within 1.2 s - those are the Amap glitch frames that made
-    // the banner blink green->red->red on approach.
-    private int tlPrevStatus = -99;
-    private long tlChangedAt;
+    /**
+     * v3.9.3：红绿灯日志行里的「当时高德在什么状态」。
+     *
+     * <p>原来 EXTRA_STATE 单独记在 NAV 标签下，要和 TL 行按时间戳手工对齐才能
+     * 判断「这盏灯是巡航收到的还是导航收到的」——实车排查时这一步最容易出错。
+     * 现在直接写进 TL 行。
+     */
+    private String amapStateLabel() {
+        int s = guide.amapState;
+        long age = SystemClock.elapsedRealtime() - guide.amapStateAt;
+        /* 超过 60 秒的 10019 已经不可信（高德退出后不一定补发），标过期 */
+        String stale = age > 60000 ? "(过期)" : "";
+        if (s == 40) return (guide.hasRoute() ? "导航" : "巡航") + stale;
+        return s + stale;
+    }
 
-    public void updateTrafficLight(int status, int redLeft, int greenLast, int dir, int waitRound) {
-        boolean changed;
-        synchronized (tl) {
-            long now = SystemClock.elapsedRealtime();
-            // v3.4.2 real-car logs (log-20260916): status=-1 frames are the
-            // explicit "light over" signal (they arrive right before the next
-            // light or right after a green ends). The old v3.3.3 keep-alive
-            // swallowed them, leaving a dead lamp counting down for up to 20 s.
-            // v3.4.3: no more redLeft>100 frame dropping - real 100~200 s red
-            // lights exist. Whether a far light should show is decided by the
-            // guide distance in HomeActivity.updateTrafficLamp instead.
-            if (status < 0) status = -99;
-            changed = status != tl.status;
-            if (changed) {
-                if (status == tlPrevStatus && tlPrevStatus != -99 && tl.status != -99
-                        && now - tlChangedAt < 1200) {
-                    // v2.5.0 glitch flip-back: only the status was noise, so
-                    // keep the settled state - but v3.3.3 still applies the
-                    // countdown from this frame instead of dropping it whole
-                    changed = false;
-                    status = tl.status;
-                } else {
-                    tlPrevStatus = tl.status;
-                    tl.status = status;
-                    tlChangedAt = now;
-                    // v3.5.7: stamp the "light over" moment for the UI cooldown
-                    if (status == -99) tl.clearedAt = now;
+    /**
+     * v3.9.3：处理补丁帧（带 lightsData 的 60073）。
+     *
+     * <p>这里只做<b>记录和判重</b>，不动 {@link #updateTrafficLight} 的灯态显示
+     * 逻辑。原因：单灯显示走原来的 status/countdown 字段已经完全够用，多灯渲染
+     * 是独立的一步（需要 UI 侧改造）。先把证据采全，再决定要不要动 UI。
+     *
+     * <p>关键产出是三条日志，实车回来能直接回答三个问题：
+     * <ol>
+     *   <li>补丁到底生效没有 —— {@code framesPatched} 是否在涨</li>
+     *   <li>原厂广播还在不在 —— {@code framesVanilla} 是否同时涨（导航态两路并存）</li>
+     *   <li>两路会不会打架 —— {@code conflictCount}，以及每次冲突的具体值</li>
+     * </ol>
+     */
+    public void notePatchedFrame(Intent intent) {
+        String json = null;
+        try {
+            json = intent.getStringExtra("lightsData");
+        } catch (Throwable ignored) {
+        }
+        int declared = ANaviReceiver.intExtra(intent, "lightsCount", -1);
+        boolean clear = false;
+        try {
+            clear = intent.getBooleanExtra("clearLights", false)
+                    || intent.getBooleanExtra("EXTRA_CLEAR_LIGHTS", false);
+        } catch (Throwable ignored) {
+        }
+
+        boolean patched = isPatchedFrame(intent);
+        int parsed = -1;
+        String detail = null;
+        int comparedStatus = -99;
+        int comparedDirection = guide.hasRoute()
+                ? TrafficSignal.navigationDirection(guide.newIcon >= 0 ? guide.newIcon : guide.icon)
+                : TrafficSignal.UNKNOWN;
+
+        if (json != null) {
+            /* 只解析到「几盏灯、各自什么状态」，不做 UI 改造。
+             * 解析结果拼成一行紧凑文本，实车日志里一眼能读完。 */
+            try {
+                org.json.JSONArray arr = new org.json.JSONArray(json);
+                parsed = arr.length();
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < parsed && i < 6; i++) {
+                    org.json.JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    if (o.optInt("dir", -1) == comparedDirection) {
+                        comparedStatus = normalizePatchStatus(o.optInt("status", -99));
+                    }
+                    if (sb.length() > 0) sb.append(' ');
+                    sb.append('#').append(i)
+                            .append(" st=").append(o.optInt("status", -99))
+                            .append(" cd=").append(o.optInt("countdown", -1))
+                            .append(" dir=").append(o.optInt("dir", -1))
+                            .append(" wait=").append(o.optInt("waitNum", -1))
+                            .append(" show=").append(o.optInt("showType", -1));
                 }
-            }
-            tl.redLeft = redLeft;
-            tl.greenLast = greenLast;
-            tl.dir = dir;
-            tl.waitRound = waitRound;
-            tl.updatedMs = now;
-            if (changed) {
-                fl().log("TL", "灯态变化 status=" + tl.status
-                        + (tl.status == 1 ? "(红)" : tl.status == 4 ? "(绿)" : "(无)")
-                        + " red=" + redLeft + " greenLast=" + greenLast
-                        + " dir=" + dir + " waitRound=" + waitRound);
-                fullTlAt = now;
-            } else if (due(fullTlAt, 1000)) {
-                fullTlAt = now;
-                // v3.5.4: the heartbeat line now carries waitRound too - the
-                // status-flip line always had it, the per-second one did not,
-                // which made round-change logs patchy.
-                fl().log("TL", "灯态 status=" + tl.status
-                        + (tl.status == 1 ? "(红)" : tl.status == 4 ? "(绿)" : "(无)")
-                        + " red=" + redLeft + " greenLast=" + greenLast
-                        + " dir=" + dir + " waitRound=" + waitRound);
+                detail = sb.toString();
+            } catch (Throwable t) {
+                /* 解析失败必须把原文留下：补丁作者的 JSON 可能不是严格合法
+                 * （比如 status 拼了空值），这类问题只有看原文才能定位。 */
+                detail = "解析失败(" + t.getClass().getSimpleName() + ") 原文="
+                        + (json.length() > 300 ? json.substring(0, 300) + ".." : json);
             }
         }
-        /* v1.9.29：只有灯态真正变化才通知；倒计时由 1 秒 tick 刷新可见页。 */
+        if (!patched) comparedStatus = ANaviReceiver.intExtra(intent, "trafficLightStatus", -99);
+
+        synchronized (tl) {
+            if (patched) {
+                tl.framesPatched++;
+                tl.lastPatchedCount = declared >= 0 ? declared : parsed;
+                tl.lastPatchedJson = json;
+            } else {
+                tl.framesVanilla++;
+            }
+            /* 两路并存检测：来源在补丁/原厂之间来回切，说明同一时刻有两个
+             * 发送者。真同时到达时 Android 会串行投递，所以「交替」就是
+             * 「并存」的可观测特征。 */
+            boolean alternating = tl.framesPatched > 0 && tl.framesVanilla > 0
+                    && tl.lastFramePatched != patched;
+            tl.lastFramePatched = patched;
+            if (alternating) {
+                tl.sourceSwitches++;
+                if (comparedDirection != TrafficSignal.UNKNOWN
+                        && comparedDirection == tl.prevFrameDirection
+                        && (comparedStatus == 1 || comparedStatus == 4)
+                        && (tl.prevStatus == 1 || tl.prevStatus == 4)
+                        && comparedStatus != tl.prevStatus
+                        && SystemClock.elapsedRealtime() - tl.prevStatusAt < 2000) {
+                    tl.conflictCount++;
+                    fl().log("TLP", "按导航方向推断冲突 方向=" + comparedDirection
+                            + " 上次=" + tl.prevStatus + " 本次=" + comparedStatus);
+                }
+            }
+            tl.prevStatus = comparedStatus;
+            tl.prevFrameDirection = comparedDirection;
+            tl.prevStatusAt = SystemClock.elapsedRealtime();
+        }
+
+        /* 只在「第一帧」和「灯数变化」时打，避免每秒刷屏。 */
+        if (patched && (tl.framesPatched == 1 || declared != prevPatchedCount)) {
+            fl().log("TLP", "多灯协议帧 lightsCount=" + declared + " 解析=" + parsed
+                    + (clear ? " clearLights=true" : "")
+                    + (detail == null ? "" : " " + detail));
+            prevPatchedCount = declared;
+        } else if (!patched && tl.framesVanilla == 1) {
+            fl().log("TLP", "标准单灯帧（无 lightsData），此标记不代表原版 APK");
+        }
+    }
+
+    /* notePatchedFrame 用的去重游标，独立于 TrafficLight 里的字段，
+     * 避免把「日志去重」和「业务状态」混在一起。 */
+    private int prevPatchedCount = Integer.MIN_VALUE;
+
+    public void updateTrafficLight(int status, int redLeft, int greenLast, int dir, int waitRound) {
+        long now = SystemClock.elapsedRealtime();
+        boolean rawRouteBacked = guide.hasRoute();
+        synchronized (tl) {
+            if (rawRouteBacked) tl.framesRoute++; else tl.framesCruise++;
+        }
+        int turn = TrafficSignal.navigationDirection(guide.newIcon >= 0 ? guide.newIcon : guide.icon);
+        trafficLightMux.updateStandard(status, redLeft, greenLast, dir, waitRound, now, rawRouteBacked, turn);
+        boolean changed = refreshTrafficLightSelection();
+        int selectedSeconds;
+        synchronized (tl) {
+            selectedSeconds = tl.redLeft;
+        }
+        fl().log("TL", "标准单灯 status=" + status + " cd=" + redLeft
+                + " 主页计时基准=" + selectedSeconds
+                + " greenLast=" + greenLast + " dir=" + dir + " waitRound=" + waitRound
+                + " 选用=" + lightSource()
+                + " 状态=" + amapStateLabel());
         if (changed) notifyNav();
+    }
+
+    private final Runnable showSettledCountdown = new Runnable() {
+        @Override public void run() {
+            refreshTrafficLightSelection();
+            notifyNav();
+        }
+    };
+
+    private void setCountdownTiming(long countdownAt, long settleUntil, long now) {
+        tl.countdownAt = countdownAt;
+        if (tl.settleUntil == settleUntil) return;
+        tl.settleUntil = settleUntil;
+        main.removeCallbacks(showSettledCountdown);
+        if (settleUntil > now) main.postDelayed(showSettledCountdown, settleUntil - now);
+    }
+
+    public boolean refreshTrafficLightSelection() {
+        if (!trafficLightMux.managed()) return false;
+        long now = SystemClock.elapsedRealtime();
+        TrafficLightMux.Selection selection = trafficLightMux.select(now);
+        synchronized (tl) {
+            if (selection == null) {
+                if (tl.status == -99 && tl.patchSignals.length == 0) return false;
+                // 多灯清除后可能紧跟标准单灯。防闪烁冷却只针对同来源的单灯翻回。
+                tl.clearedAt = tl.patched ? 0 : now;
+                tl.status = -99;
+                tl.redLeft = 0;
+                tl.greenLast = 0;
+                tl.dir = 0;
+                tl.updatedMs = 0;
+                setCountdownTiming(0, 0, now);
+                tl.patchSignals = TrafficSignal.EMPTY;
+                tl.patched = false;
+                tl.routeBacked = false;
+                tl.waitRound = 0;
+                fl().log("TL", "两路灯态均已清除或过期");
+                return true;
+            }
+            TrafficSignal primary = selection.signals[0];
+            boolean sourceChanged = tl.patched != selection.patched;
+            int direction = selection.patched ? primary.direction : selection.rawDirection;
+            boolean changed = sourceChanged || tl.status != primary.status || tl.redLeft != primary.seconds
+                    || tl.greenLast != selection.greenLast || tl.waitRound != selection.waitRound
+                    || tl.dir != direction || tl.settleUntil != selection.settleUntil
+                    || tl.routeBacked != selection.routeBacked || !tl.fresh()
+                    || (selection.patched && !sameSignals(tl.patchSignals, selection.signals));
+            if (!changed && tl.updatedMs == selection.receivedMs) return false;
+            tl.patched = selection.patched;
+            tl.patchSignals = selection.patched ? selection.signals : TrafficSignal.EMPTY;
+            tl.status = primary.status;
+            tl.redLeft = primary.seconds;
+            tl.greenLast = selection.greenLast;
+            tl.dir = direction;
+            tl.waitRound = selection.waitRound;
+            tl.updatedMs = selection.receivedMs;
+            setCountdownTiming(selection.countdownAt, selection.settleUntil, now);
+            tl.routeBacked = selection.routeBacked;
+            if (selection.patched || sourceChanged) tl.clearedAt = 0;
+            if (sourceChanged) fl().log("TL", "灯态来源切换 → "
+                    + (selection.patched ? "多灯协议" : "标准单灯"));
+            return changed;
+        }
+    }
+
+    private String lightSource() {
+        if (tl.updatedMs == 0) return "无";
+        return tl.patched ? "多灯协议" : "标准单灯";
     }
 
     /** Force-clear the traffic light (called when the guide road changes). */
     public void clearTrafficLight() {
-        /* v2.9.19：与 v1.0.4 一致，单灯与多方向灯组一起清，避免过路口后
-         * 三枚胶囊还挂着上个路口的秒数。 */
-        synchronized (lights) {
-            lights.list = TrafficSignal.EMPTY;
-            lights.clearedAt = SystemClock.elapsedRealtime();
-        }
+        trafficLightMux.reset();
         synchronized (tl) {
             tl.status = -99;
             tl.redLeft = 0;
@@ -1680,89 +1956,153 @@ public final class DataHub {
             tl.dir = 0;
             tl.updatedMs = 0;
             tl.clearedAt = SystemClock.elapsedRealtime();
-            tlPrevStatus = -99;
+            setCountdownTiming(0, 0, tl.clearedAt);
+            tl.patchSignals = TrafficSignal.EMPTY;
+            tl.patched = false;
+            tl.routeBacked = false;
+            tl.waitRound = 0;
+            tl.prevStatus = -99;
+            tl.prevFrameDirection = TrafficSignal.UNKNOWN;
+            tl.prevStatusAt = 0;
         }
     }
 
-    // ---- v2.9.19: 巡航补丁 lightsData 多方向灯组 ------------------------
+    /** v3.10.0: 补丁帧（带 lightsData）是否属于 CameraLightInfo 协议。 */
+    public static boolean isPatchedFrame(Intent intent) {
+        if (intent == null) return false;
+        if (intent.hasExtra("lightsData") || intent.hasExtra("lightsCount")) return true;
+        try {
+            return intent.getBooleanExtra("clearLights", false)
+                    || intent.getBooleanExtra("EXTRA_CLEAR_LIGHTS", false);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
 
-    private long lastPackLogAt;
+    private static int normalizePatchStatus(int raw) {
+        /* CameraLightInfo.d → 原厂 60073 语义（1=红、4=绿）。 */
+        if (raw == 0) return 1;
+        if (raw == 1 || raw == 2) return 4;
+        if (raw == 4) return 4; // 兼容外部按原厂语义注入的测试帧
+        return -99;
+    }
 
     /**
-     * 巡航补丁灯组写入口。
-     *
-     * <p>只在「灯组内容真的变了」时通知 UI；秒数由 {@link #trafficSignals()}
-     * 本地推算，1 秒 tick 自然带动显示，不需要为每帧广播重排界面。
-     *
-     * <p>同时把「本次导航方向/第一枚」灯回填到扁平 {@link #tl}，让仍读单灯的
-     * 老组件（NavCard 等）保持同步 —— 与 v1.0.4 的行为一致。
+     * v3.10.0: 解析巡航补丁的 lightsData，并按 CameraLightInfo 的原始语义
+     * （0=红、1/2=绿，dir 1/2/3=左/直/右）转成 NiSA 的 TrafficSignal。
+     * clearLights / 空数组是明确的清灯信号，不能把 status=0 的红灯当成清灯。
      */
-    public void updateTrafficLights(TrafficSignal[] snapshot, int count) {
-        TrafficSignal[] pack = TrafficSignal.visible(snapshot);
-        boolean changed;
-        synchronized (lights) {
-            changed = pack.length != lights.list.length;
-            if (!changed) {
-                for (int i = 0; i < pack.length; i++) {
-                    if (pack[i].direction != lights.list[i].direction
-                            || pack[i].status != lights.list[i].status) {
-                        changed = true;
-                        break;
-                    }
-                }
-            }
-            lights.list = pack;
-            lights.updatedMs = SystemClock.elapsedRealtime();
-            if (pack.length == 0) lights.clearedAt = lights.updatedMs;
+    public void updatePatchedTrafficLight(Intent intent) {
+        String json = null;
+        try {
+            json = intent.getStringExtra("lightsData");
+        } catch (Throwable ignored) {
         }
-        if (pack.length > 0) {
-            TrafficSignal primary = primarySignal(pack);
-            /* 回填扁平单灯：status 已经是 1红/4绿，不需要 cameraStatus 再转换。 */
-            updateTrafficLight(primary.status, primary.seconds, primary.seconds,
-                    primary.direction, count);
-            if (SystemClock.elapsedRealtime() - lastPackLogAt > 10000L) {
-                lastPackLogAt = SystemClock.elapsedRealtime();
-                StringBuilder sb = new StringBuilder("巡航补丁灯组 n=").append(pack.length);
-                for (TrafficSignal s : pack) {
-                    sb.append(' ').append(s.label()).append('=')
-                            .append(s.status == 1 ? "红" : "绿").append(s.seconds);
-                }
-                fl().log("TL", sb.toString());
-            }
-        } else {
-            clearTrafficLight();
+        int declared = ANaviReceiver.intExtra(intent, "lightsCount", -1);
+        boolean clear = false;
+        try {
+            clear = intent.getBooleanExtra("clearLights", false)
+                    || intent.getBooleanExtra("EXTRA_CLEAR_LIGHTS", false);
+        } catch (Throwable ignored) {
         }
+
+        java.util.ArrayList<TrafficSignal> parsed = new java.util.ArrayList<TrafficSignal>(3);
+        int arrayCount = -1;
+        int waitRound = 0;
+        if (!clear && json != null) {
+            try {
+                org.json.JSONArray arr = new org.json.JSONArray(json);
+                arrayCount = arr.length();
+                for (int i = 0; i < arr.length() && i < 3; i++) {
+                    org.json.JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    int raw = o.optInt("status", -99);
+                    int status = normalizePatchStatus(raw);
+                    if (status < 0) continue;
+                    int dir = o.optInt("dir", 0);
+                    int direction = dir >= TrafficSignal.LEFT && dir <= TrafficSignal.RIGHT
+                            ? dir : TrafficSignal.UNKNOWN;
+                    int countdown = o.optInt("countdown", -1);
+                    if (parsed.isEmpty()) waitRound = o.optInt("waitNum", 0);
+                    parsed.add(new TrafficSignal(direction, status,
+                            countdown >= 0 ? countdown : -1));
+                }
+            } catch (Throwable failure) {
+                fl().log("TLP", "多灯 JSON 解析失败，保留尚未过期的数据: " + failure);
+                return;
+            }
+        }
+
+        long now = SystemClock.elapsedRealtime();
+        if (clear || declared == 0 || arrayCount == 0) {
+            trafficLightMux.clearPatched();
+            if (refreshTrafficLightSelection()) notifyNav();
+            fl().log("TLP", "多灯来源明确清除，标准单灯来源独立保留");
+            return;
+        }
+        if (parsed.isEmpty()) {
+            fl().log("TLP", "多灯帧无可解析灯态，保留尚未过期的数据");
+            return;
+        }
+
+        TrafficSignal[] next = parsed.toArray(new TrafficSignal[parsed.size()]);
+        boolean rawRouteBacked = guide.hasRoute();
+        synchronized (tl) {
+            if (rawRouteBacked) tl.framesRoute++; else tl.framesCruise++;
+        }
+        trafficLightMux.updatePatched(next, now, rawRouteBacked, waitRound);
+        boolean changed = refreshTrafficLightSelection();
+        fl().log("TL", "补丁灯态 " + debugSignals(next)
+                + " 状态=" + amapStateLabel());
         if (changed) notifyNav();
     }
 
-    /** 本次导航方向优先，否则取第一枚（v1.0.4 primarySignal 语义）。 */
-    private TrafficSignal primarySignal(TrafficSignal[] pack) {
-        int wanted = TrafficSignal.UNKNOWN;
-        if (navigating()) {
-            Guide g = guide;
-            wanted = TrafficSignal.navigationDirection(g.newIcon >= 0 ? g.newIcon : g.icon);
+    private static String debugSignals(TrafficSignal[] signals) {
+        StringBuilder sb = new StringBuilder("(").append(signals.length).append(")");
+        for (int i = 0; i < signals.length; i++) {
+            TrafficSignal s = signals[i];
+            if (i > 0) sb.append(' ');
+            sb.append('#').append(i)
+                    .append(" dir=").append(s.direction)
+                    .append(" status=").append(s.status == 1 ? "红" : "绿")
+                    .append(" cd=").append(s.seconds);
         }
-        if (wanted != TrafficSignal.UNKNOWN) {
-            for (TrafficSignal s : pack) if (s.direction == wanted) return s;
-        }
-        return pack[0];
+        return sb.toString();
     }
 
-    /**
-     * 给 UI 的多方向灯组快照：秒数按收到该帧后的本地流逝时间递减。
-     * 归零后返回 -1（「秒数未提供」），由 TrafficSignal.valid() 保留灯态而不显示假 0。
-     */
+    private static boolean sameSignals(TrafficSignal[] a, TrafficSignal[] b) {
+        if (a == b) return true;
+        if (a == null || b == null || a.length != b.length) return false;
+        for (int i = 0; i < a.length; i++) {
+            if (a[i].direction != b[i].direction || a[i].status != b[i].status
+                    || a[i].seconds != b[i].seconds) return false;
+        }
+        return true;
+    }
+
+    /** v3.10.0: UI 用的多灯快照；补丁倒计时直接按帧内 countdown 递减。 */
     public TrafficSignal[] trafficSignals() {
-        synchronized (lights) {
-            if (!lights.visible()) return TrafficSignal.EMPTY;
-            long elapsed = (SystemClock.elapsedRealtime() - lights.updatedMs) / 1000L;
-            TrafficSignal[] out = new TrafficSignal[lights.list.length];
-            for (int i = 0; i < out.length; i++) {
-                TrafficSignal s = lights.list[i];
-                int sec = s.seconds > 0 ? (int) (s.seconds - elapsed) : -1;
-                out[i] = new TrafficSignal(s.direction, s.status, sec > 0 ? sec : -1);
+        refreshTrafficLightSelection();
+        synchronized (tl) {
+            if (tl.patched) {
+                if (tl.patchSignals.length == 0 || !tl.fresh()) return TrafficSignal.EMPTY;
+                long elapsed = (SystemClock.elapsedRealtime() - tl.updatedMs) / 1000;
+                TrafficSignal[] out = new TrafficSignal[tl.patchSignals.length];
+                for (int i = 0; i < out.length; i++) {
+                    TrafficSignal s = tl.patchSignals[i];
+                    int seconds = s.seconds < 0 ? -1
+                            : (int) Math.max(0, s.seconds - elapsed);
+                    out[i] = new TrafficSignal(s.direction, s.status, seconds);
+                }
+                return TrafficSignal.visible(out);
             }
-            return out;
+            int seconds = tl.leftNow();
+            if (seconds > 0) {
+                if (SystemClock.elapsedRealtime() < tl.settleUntil) seconds = -1;
+                return new TrafficSignal[]{new TrafficSignal(
+                        TrafficSignal.UNKNOWN, tl.status, seconds)};
+            }
+            return TrafficSignal.EMPTY;
         }
     }
 
@@ -1864,13 +2204,30 @@ public final class DataHub {
                             int curSpeed, int direction,
                             int routeAllDis, int routeAllTime, int roundaboutNum) {
         boolean roadChanged = false;
+        boolean modeChanged;
         int prevSeg = -1;
         synchronized (guide) {
+            long gap = SystemClock.elapsedRealtime() - guide.updatedMs;
+            if (gap >= 0 && gap <= GUIDE_BATCH_MS && guide.routeRemainDis > 0
+                    && routeAllDis > 0 && routeAllDis == guide.routeAllDis
+                    && routeDis > guide.routeRemainDis && segDis > 0 && guide.segRemainDis > 0
+                    && (Math.abs(segDis - guide.segRemainDis) > 50 || !n(nextRoad).equals(guide.nextRoad))) {
+                fl().log("NAV", "忽略同批回退引导 间隔ms=" + gap + " 剩余=" + guide.routeRemainDis
+                        + "→" + routeDis + " 距离=" + guide.segRemainDis + "→" + segDis);
+                return;
+            }
+            if (recentRouteEnd() && Guide.routePresent(routeDis, routeAllDis, routeTime, icon, segDis, nextRoad)) {
+                fl().log("NAV", "忽略结束通知后的旧路线引导 剩余=" + routeDis + "m");
+                return;
+            }
+            boolean previousRoute = guide.hasRoute();
+            boolean previousKnown = guide.fresh() || guide.cruiseActive() || guide.cruiseRoadFresh();
             boolean iconChanged = icon != guide.icon || !n(nextRoad).equals(guide.nextRoad);
+            String previousRoad = previousRoute ? guide.curRoad : guide.currentRoad();
             roadChanged = curRoad != null && curRoad.length() > 0
-                    && !n(curRoad).equals(guide.curRoad) && guide.curRoad.length() > 0;
+                    && !curRoad.equals(previousRoad) && previousRoad.length() > 0;
             /* v1.9.29：必须在赋值前取旧值，否则下面的“距离跳增”判据永远不成立。 */
-            prevSeg = guide.segRemainDis;
+            prevSeg = guide.fresh() ? guide.segRemainDis : -1;
             guide.curRoad = n(curRoad);
             guide.nextRoad = n(nextRoad);
             guide.nextNextRoad = n(nextNextRoad);
@@ -1891,6 +2248,7 @@ public final class DataHub {
             guide.routeAllTime = routeAllTime;
             guide.roundaboutNum = roundaboutNum;
             guide.updatedMs = SystemClock.elapsedRealtime();
+            modeChanged = (previousKnown || routeStartedAt > 0) && previousRoute != guide.hasRoute();
             boolean full = due(fullGuideAt, 1000);
             if (full) fullGuideAt = SystemClock.elapsedRealtime();
             if (iconChanged || full) {
@@ -1905,21 +2263,15 @@ public final class DataHub {
                         + " 环岛出口=" + roundaboutNum);
             }
         }
-        // passing into a new road invalidates the old intersection's light
-        if (roadChanged) {
-            clearTrafficLight();
-            fl().log("NAV", "进入新路段 " + n(curRoad) + " → 清除上一路口红绿灯");
+        if (roadChanged || modeChanged || (prevSeg > 0 && segDis > prevSeg + 50)) {
+            long laneAge = lanes == null || lanes.length == 0 ? -1 : guide.updatedMs - lanes[0].updatedMs;
+            boolean sameBatch = changeIntersection(modeChanged, laneAge, guide.curRoad);
+            fl().log("NAV", "清旧灯 换路=" + roadChanged + " 切换导航=" + modeChanged
+                    + " 距离=" + prevSeg + "→" + segDis + " 车道=" + (sameBatch ? "关联新路段" : "清除")
+                    + " 车道先到ms=" + laneAge);
         }
-        // v3.4.2: crossing straight through lights on the SAME road never
-        // changes the road name, so the old light used to linger. When the
-        // segment distance jumps up sharply (Amap resets it at the crossing)
-        // the previous light is behind us - clear it. Clearing on a false
-        // positive is harmless: the next valid frame lights it up again.
-        if (segDis > prevSeg + 50 && prevSeg >= 0) {
-            clearTrafficLight();
-            fl().log("NAV", "引导距离跳增 " + prevSeg + "m → " + segDis
-                    + "m（已过路口）→ 清除红绿灯");
-        }
+        if (modeChanged && !guide.hasRoute()) amapGuidance = "路线结束";
+        if (guide.hasRoute()) routeStartedAt = 0;
         notifyNav();
     }
 
@@ -1935,23 +2287,70 @@ public final class DataHub {
             carPos.lon = lon;
             carPos.updatedMs = SystemClock.elapsedRealtime();
         }
+        if (weatherProvider != null) weatherProvider.onPositionAvailable();
     }
 
-    public void updateCruiseRoad(String name) {        boolean changed;
+    public void updateCruiseRoad(String name) {
+        boolean changed;
+        boolean roadChanged;
         synchronized (guide) {
-            String n = n(name);
-            changed = !n.equals(guide.cruiseRoad);
-            guide.cruiseRoad = n;
+            String road = n(name);
+            String previous = guide.currentRoad();
+            changed = !road.equals(guide.cruiseRoad);
+            roadChanged = changed && !guide.hasRoute() && road.length() > 0
+                    && previous.length() > 0 && !road.equals(previous);
+            guide.cruiseRoad = road;
             guide.cruiseRoadAt = SystemClock.elapsedRealtime();
-            if (changed) fl().log("NAV", "巡航路名 → " + n);
+            if (changed) fl().log("NAV", "巡航路名 → " + road);
+        }
+        if (roadChanged) {
+            long laneAge = lanes == null || lanes.length == 0 ? -1 : guide.cruiseRoadAt - lanes[0].updatedMs;
+            boolean kept = changeIntersection(false, laneAge, guide.cruiseRoad);
+            fl().log("NAV", "巡航换路，车道=" + (kept ? "关联新路段" : "清除") + " 车道先到ms=" + laneAge);
         }
         /* v1.9.29：路名没变就不触发 UI 刷新（60021 巡航时 ~47 条/分钟）。 */
         if (changed) notifyNav();
     }
 
-    // v2.6.0: Amap state machine (10019 EXTRA_STATE, 40 = cruising / 15 = navigating).
-    // Transient codes (13/14 TTS etc.) are stored as-is; UI only keys on 40.
     public void updateAmapState(int state) {
+        if (state == 13 || state == 14) {
+            naviVolumeBridge.onAmapTtsState(state == 13);
+        }
+        if (state == 2) {
+            naviVolumeBridge.reset("高德退出");
+            clearNavigation();
+            fl().log("NAV", "高德退出 EXTRA_STATE=2");
+            return;
+        }
+        if (state == 37 || state == 38) {
+            onAmapDayNightFeedback(state == 38);
+            return;
+        }
+        if (state == 3 || state == 4) {
+            amapWindow = state == 3 ? "前台" : "后台";
+            fl().log("NAV", "高德窗口=" + amapWindow + " EXTRA_STATE=" + state);
+            return;
+        }
+        if (state == 8 || state == 10 || state == 9 || state == 12) {
+            boolean start = state == 8 || state == 10;
+            boolean endingRoute = !start && (guide.hasRoute() || "导航".equals(amapGuidance)
+                    || "模拟导航".equals(amapGuidance));
+            amapGuidance = state == 8 ? "导航" : state == 10 ? "模拟导航" : "未导航";
+            // 12404 can also reply 9 to a status query while already cruising.
+            if (start) {
+                routeEndedAt = 0;
+                if (!guide.hasRoute()) {
+                    routeStartedAt = SystemClock.elapsedRealtime();
+                    laneAwaitingGuide = false;
+                }
+            } else if (endingRoute) {
+                endGuidance();
+            }
+            fl().log("NAV", "高德引导=" + amapGuidance + " EXTRA_STATE=" + state
+                    + " 已清路线=" + endingRoute);
+            return;
+        }
+        boolean wasCruising = guide.cruiseActive();
         synchronized (guide) {
             if (state == guide.amapState
                     && SystemClock.elapsedRealtime() - guide.amapStateAt < 1000) {
@@ -1959,11 +2358,21 @@ public final class DataHub {
             }
             guide.amapState = state;
             guide.amapStateAt = SystemClock.elapsedRealtime();
+            if (state == 40) guide.lastCruiseAt = guide.amapStateAt;
             fl().log("NAV", "高德状态 EXTRA_STATE=" + state
-                    + (state == 40 ? "(巡航)" : state == 15 ? "(导航中)" : ""));
+                    + " 有路线=" + guide.hasRoute());
         }
-        /* v1.9.29：10019 的 amapState 目前没有任何 UI 使用，原来每条都 notifyNav
-         * （导航中 10019 ~100 条/分钟），是纯浪费。只存状态，不触发刷新。 */
+        if (wasCruising != guide.cruiseActive()) notifyNav();
+    }
+
+    public void setNaviVoiceVolumeEnabled(boolean enabled) {
+        prefs.setNaviVoiceVolumeFollow(enabled);
+        naviVolumeBridge.setEnabled(enabled);
+        fl().log("NAV_VOLUME", "独立导航音量=" + (enabled ? "开" : "关"));
+    }
+
+    void onSystemVolume(int type, int level) {
+        naviVolumeBridge.onVolume(type, level);
     }
 
     /**
@@ -1975,7 +2384,41 @@ public final class DataHub {
      * 下一帧会自动把状态恢复（误清无害）。
      */
     public void clearNavigation() {
+        amapGuidance = "未知";
+        routeEndedAt = 0;
         synchronized (guide) {
+            guide.curRoad = "";
+            guide.cruiseRoad = "";
+            guide.cruiseRoadAt = 0;
+            guide.amapStateAt = 0;
+            guide.lastCruiseAt = 0;
+            guide.curSpeed = -1;
+            guide.limitedSpeed = 0;
+            guide.amapState = -1;
+            guide.updatedMs = 0;
+        }
+        clearRouteData();
+    }
+
+    private void endGuidance() {
+        routeEndedAt = SystemClock.elapsedRealtime();
+        // Preserve the road name and the independent 13/14 pair for the arrival announcement.
+        guide.lastCruiseAt = routeEndedAt;
+        clearRouteData();
+    }
+
+    private boolean recentRouteEnd() {
+        return routeEndedAt > 0 && SystemClock.elapsedRealtime() - routeEndedAt < ROUTE_END_GRACE_MS;
+    }
+
+    private void clearRouteData() {
+        routeStartedAt = 0;
+        synchronized (guide) {
+            guide.nextRoad = "";
+            guide.nextNextRoad = "";
+            guide.cameraDist = -1;
+            guide.cameraSpeed = -1;
+            guide.cameraType = -1;
             guide.icon = -1;
             guide.newIcon = -1;
             guide.nextNextIcon = -1;
@@ -1986,20 +2429,84 @@ public final class DataHub {
             guide.routeAllDis = -1;
             guide.routeAllTime = -1;
             guide.roundaboutNum = 0;
-            guide.amapState = -1;
-            guide.updatedMs = 0;      // fresh() 立即为假
         }
-        clearTrafficLight();
-        /* 退出导航时车道也一起清掉，避免把上一段路的车道带到巡航里。 */
-        lanes = new Lane[0];
-        laneCurRoad = "";
-        laneNextRoad = "";
+        tmc.enabled = false;
+        tmc.segs = new TmcSeg[0];
+        tmc.updatedMs = 0;
+        lastTmcHash = Integer.MIN_VALUE;
+        clearIntersection();
         notifyNav();
     }
 
+    private boolean changeIntersection(boolean modeChanged, long laneAge, String road) {
+        boolean route = guide.hasRoute();
+        boolean firstGuide = route && routeStartedAt > 0 && guide.updatedMs - routeStartedAt <= LANE_GUIDE_BATCH_MS;
+        boolean sameMode = !modeChanged && laneRouteKnown && laneRouteBacked == route;
+        boolean keep = (firstGuide || sameMode) && laneAwaitingGuide && guide.fresh()
+                && laneAge >= 0 && laneAge <= LANE_GUIDE_BATCH_MS;
+        clearTrafficLight();
+        if (keep) {
+            laneRouteKnown = true;
+            laneRouteBacked = route;
+            laneCurRoad = road;
+            laneNextRoad = guide.nextRoad;
+            laneAwaitingGuide = false;
+        } else {
+            clearLanes();
+        }
+        return keep;
+    }
+
+    private void clearIntersection() {
+        clearTrafficLight();
+        clearLanes();
+    }
+
+    private void clearLanes() {
+        main.removeCallbacks(expireDisabledLanes);
+        lanes = new Lane[0];
+        laneCurRoad = "";
+        laneNextRoad = "";
+        laneRouteKnown = false;
+        laneAwaitingGuide = false;
+        laneUnavailableAt = 0;
+    }
+
+    private final Runnable expireDisabledLanes = new Runnable() {
+        @Override public void run() {
+            if (laneUnavailableAt == 0) return;
+            clearLanes();
+            fl().log("LANE", "未启用后未恢复，清除旧车道");
+            notifyNav();
+        }
+    };
+
+    public void noteLaneFrame(String outcome, int count) {
+        laneFrames++;
+        if ("有效".equals(outcome)) {
+            laneValidFrames++;
+        } else if ("未启用".equals(outcome)) {
+            laneDisabledFrames++;
+            laneAwaitingGuide = false;
+            if (laneUnavailableAt == 0 && lanes != null && lanes.length > 0) {
+                laneUnavailableAt = SystemClock.elapsedRealtime();
+                main.postDelayed(expireDisabledLanes, LANE_UNAVAILABLE_GRACE_MS);
+            }
+        } else if (!"清除".equals(outcome)) {
+            laneInvalidFrames++;
+            laneAwaitingGuide = false;
+        }
+        fl().log("LANE", "接收结果=" + outcome + " 车道数=" + count
+                + " 有路线=" + guide.hasRoute() + " 高德状态=" + guide.amapState);
+    }
+
     public void updateLanes(Lane[] newLanes) {
+        boolean restored = laneUnavailableAt != 0;
+        main.removeCallbacks(expireDisabledLanes);
+        laneUnavailableAt = 0;
+        laneAwaitingGuide = newLanes != null && newLanes.length > 0;
         int oldN = lanes != null ? lanes.length : 0;
-        boolean changed = newLanes == null || lanes == null
+        boolean changed = restored || newLanes == null || lanes == null
                 || newLanes.length != oldN || lanes.length == 0;
         if (!changed && newLanes.length > 0 && lanes.length > 0) {
             for (int i = 0; i < newLanes.length; i++) {
@@ -2015,11 +2522,14 @@ public final class DataHub {
          * 13012 在导航中只有 2~3 帧/分钟，固定 120 秒会把长直路上的车道行误隐藏。 */
         boolean segmentChanged;
         synchronized (guide) {
-            String newCur = guide.curRoad, newNext = guide.nextRoad;
+            String newCur = guide.hasRoute() ? guide.curRoad : guide.currentRoad();
+            String newNext = guide.nextRoad;
             segmentChanged = !n(newCur).equals(laneCurRoad)
                     || !n(newNext).equals(laneNextRoad);
             laneCurRoad = newCur;
             laneNextRoad = newNext;
+            laneRouteBacked = guide.hasRoute();
+            laneRouteKnown = guide.fresh() || driving();
         }
         lanes = newLanes;
         if (changed) {
@@ -2052,20 +2562,33 @@ public final class DataHub {
      * 数据本身仍然只来自高德 13012，不伪造。
      */
     public boolean laneLive(boolean navigating) {
+        return "有效".equals(laneReason(navigating));
+    }
+
+    private String laneReason(boolean navigating) {
         Lane[] l = lanes;
-        if (l == null || l.length == 0) return false;
+        if (l == null || l.length == 0) return "未收到有效车道";
         long age = SystemClock.elapsedRealtime() - l[0].updatedMs;
+        if (age < 0 || age >= (navigating ? 300000 : 120000)) return "车道已过期";
+        if (laneUnavailableAt > 0
+                && SystemClock.elapsedRealtime() - laneUnavailableAt >= LANE_UNAVAILABLE_GRACE_MS) {
+            return "高德车道数据已暂停";
+        }
+        if (laneRouteKnown && laneRouteBacked != navigating) return "导航与巡航已切换";
+        String road = navigating ? guide.curRoad : guide.currentRoad();
+        if (laneCurRoad != null && laneCurRoad.length() > 0
+                && road.length() > 0 && !laneCurRoad.equals(road)) {
+            return "当前道路已变化";
+        }
         if (navigating) {
-            if (age > 300000) return false;
             String next = guide.nextRoad;
             if (laneNextRoad != null && laneNextRoad.length() > 0
                     && next != null && next.length() > 0
                     && !laneNextRoad.equals(next)) {
-                return false;
+                return "下一道路已变化";
             }
-            return true;
         }
-        return age < 120000;
+        return "有效";
     }
 
     /* ------------------------------------------------------------------
@@ -2081,10 +2604,8 @@ public final class DataHub {
     /** 导航 / 巡航 / 空闲——三主页共用的状态判定（原先在 NavCard、MinimNavCard 各写一份）。 */
     public int navState() {
         Guide g = guide;
-        if (g.fresh() && (g.icon > 0 || g.routeRemainDis > 0)) return NAV_ROUTE;
-        if (g.cruiseRoadFresh() && g.cruiseRoad != null && g.cruiseRoad.length() > 0) {
-            return NAV_CRUISE;
-        }
+        if (g.hasRoute()) return NAV_ROUTE;
+        if (g.cruiseActive() || g.currentRoad().length() > 0) return NAV_CRUISE;
         return NAV_IDLE;
     }
 
@@ -2119,17 +2640,36 @@ public final class DataHub {
      * 用户实际要等 9~10 秒才看见灯，表现就是「快到路口才出现」。
      *
      * <p>1 秒只压掉灯灭瞬间那种亚秒级翻回（日志里 16.7% 在 1 秒内，最长只多等 1 秒），
-     * 同状态的翻回另由 {@link #updateTrafficLight} 的 1.2 秒抑制兜着。
      *
      * <p>v2.1.8 曾把这里改成 rawLeftNow()（让灯撑到倒计时真归零），实车反馈不好——
      * 倒计时末段会变成「--」，已撤回，保持 v2.1.7 的行为。
      */
     public boolean tlVisible() {
-        TrafficLight t = tl;
-        long now = SystemClock.elapsedRealtime();
-        boolean cooling = t.clearedAt > 0 && now - t.clearedAt < TL_COOLDOWN_MS;
-        return t.fresh() && t.leftNow() > 0 && !cooling
-                && (t.status == 1 || t.status == 4);
+        refreshTrafficLightSelection();
+        synchronized (tl) {
+            TrafficLight t = tl;
+            long now = SystemClock.elapsedRealtime();
+            boolean cooling = t.clearedAt > 0 && now - t.clearedAt < TL_COOLDOWN_MS;
+            if (!t.fresh() || cooling) return false;
+            if (t.patched) {
+                long elapsed = (now - t.updatedMs) / 1000;
+                for (TrafficSignal s : t.patchSignals) {
+                    if (!s.valid()) continue;
+                    if (s.seconds < 0 || s.seconds - elapsed > 0) return true;
+                }
+                return false;
+            }
+            /* v3.6.0：判据只看「高德推没推有效的灯态」，不再掺导航/巡航状态。
+             *
+             * 高德什么时候推 60073 由它自己决定（实测：有路线时每分钟 50+ 帧，
+             * 纯巡航时可能一帧都没有）。我们能做的只是「推了就显示、没推就隐藏」，
+             * 而不是自己按导航/巡航再筛一遍——旧代码里 TrafficSignalStrip 在
+             * 非导航态把方向强制成 UNKNOWN，NavCard 虽未拦灯但页面本身在巡航态
+             * 会把整块导航区让位，结果就是巡航时灯明明收到了却看不见。
+             *
+             * leftNow()>0 仍然保留：倒计时归零就是这盏灯已经过完了。 */
+            return t.leftNow() > 0 && (t.status == 1 || t.status == 4);
+        }
     }
 
     /** v2.1.7：灯灭后的冷却，只够压掉亚秒级翻回。见 {@link #tlVisible()} 的统计。 */
@@ -2274,6 +2814,32 @@ public final class DataHub {
         fl().log(tag, msg);
     }
 
+    public boolean loggingEnabled() {
+        return fl().isLogEnabled();
+    }
+
+    private void logNavigationPresentation(boolean force) {
+        if (!loggingEnabled()) return;
+        int state = navState();
+        String laneState = driving() ? laneReason(navigating()) : "缺少行驶状态";
+        boolean lightVisible = tlVisible();
+        String presentation = "模式=" + (state == NAV_ROUTE ? "导航" : state == NAV_CRUISE ? "巡航" : "空闲")
+                + " 有路线=" + guide.hasRoute() + " 高德状态=" + guide.amapState
+                + " 高德窗口=" + amapWindow + " 最近引导状态=" + amapGuidance
+                + " NiSA前台=" + !uiMuted + " 红绿灯显示=" + lightVisible
+                + " 灯来源=" + lightSource()
+                + " 灯数=" + (lightVisible ? trafficSignals().length : 0)
+                + " 车道判定=" + laneState;
+        if (!force && presentation.equals(lastNavigationPresentation)) return;
+        lastNavigationPresentation = presentation;
+        long now = SystemClock.elapsedRealtime();
+        fl().log("NAV_UI", "显示判定 " + presentation
+                + " 高德断流ms=" + (lastAmapFrameAt == 0 ? -1 : now - lastAmapFrameAt)
+                + " 灯龄ms=" + (tl.updatedMs == 0 ? -1 : now - tl.updatedMs)
+                + " 车道累计=" + laneFrames + " 有效=" + laneValidFrames
+                + " 未启用=" + laneDisabledFrames + " 异常=" + laneInvalidFrames);
+    }
+
     // ---- v3.3.2: lights drive day/night ----------------------------------
 
     private boolean lightNightKnown;
@@ -2294,20 +2860,24 @@ public final class DataHub {
      * Only drives the theme when the light value actually changes, so a manual
      * day/night toggle is not fought over by a constant light reading.
      */
-    public void onLightChanged() {
+    public synchronized void onLightChanged() {
         DataHub.Car c = car;
         int rawLights;
-        boolean have, night, beam, rear, fog;
+        boolean night, beam, rear, fog;
         synchronized (c) {
+            Boolean headlights = c.headlightsOn();
+            if (headlights == null) return;
+            night = headlights;
             rawLights = c.lights;
             beam = c.beamLight;
             rear = c.rearLight;
             fog = c.frontFog;
-            boolean haveDiag = rawLights >= 0;
-            have = haveDiag || c.illKnown;
-            night = haveDiag ? (rawLights != 0) : (beam || rear || fog);
         }
-        if (!have) return;
+        /* v3.10.0: 高德 9.1 的 10048 昼夜广播入口已实机验证可用。
+         * 原车灯信号仍由诊断通道送到这里；桥接发送 1=日间 / 2=夜间，
+         * 让高德重新跟随大灯，不需要改高德包或平台签名。 */
+        if (headlightRequested && guide.amapGeneration == fl().amapGeneration()) sendHeadlightToAmap(night);
+        syncDayNightToAmap(night, "灯光变化");
         // v1.7.7：场景助手「夜间自动」关掉时，灯光不再驱动主题（只按时段切）。
         // 放在这里而不是 UI 层：这是唯一一处灯光→主题的驱动点。
         if (!prefs.getScenario(ScenarioEngine.SCN_NIGHT)) return;
@@ -2318,6 +2888,178 @@ public final class DataHub {
                 + "（立即生效，诊断lights=" + rawLights + " 大灯=" + beam
                 + " 后灯=" + rear + " 前雾=" + fog + "）");
         io.github.ybshayu.ns.ThemeState.setNight(lightNight);
+    }
+
+    private static final long AMAP_FRAME_GAP_MS = 5000;
+    private boolean amapNightKnown, amapNight;
+    private long lastAmapFrameAt;
+    private boolean settingRequested;
+    private boolean headlightRequested;
+    private static final long[] DAY_NIGHT_RETRY_MS = {1000, 2000, 5000};
+    private int dayNightRetryIndex = DAY_NIGHT_RETRY_MS.length;
+    private final Runnable dayNightRetry = new Runnable() {
+        @Override
+        public void run() {
+            synchronized (DataHub.this) {
+                if (!amapNightKnown || dayNightRetryIndex >= DAY_NIGHT_RETRY_MS.length) return;
+                if (guide.amapGeneration != fl().amapGeneration()) return;
+                sendDayNightToAmap(amapNight, "延后重发" + (dayNightRetryIndex + 1));
+                dayNightRetryIndex++;
+                if (dayNightRetryIndex < DAY_NIGHT_RETRY_MS.length) {
+                    main.removeCallbacks(this);
+                    main.postDelayed(this, DAY_NIGHT_RETRY_MS[dayNightRetryIndex]);
+                }
+            }
+        }
+    };
+
+    /** 高德 10016 类型 0 询问的是实际灯光。开机时等首个有效值，不能用桌面主题代替。 */
+    public synchronized void onAmapHeadlightRequest() {
+        Boolean on = car.headlightsOn();
+        if (on == null) {
+            headlightRequested = true;
+            return;
+        }
+        sendHeadlightToAmap(on);
+    }
+
+    private void sendHeadlightToAmap(boolean on) {
+        headlightRequested = false;
+        int state = on ? 0 : 1;
+        try {
+            ctx.sendBroadcast(AmapControl.request(ctx, 10017).putExtra("EXTRA_TYPE", 0)
+                    .putExtra("EXTRA_STATE", state).putExtra("EXTRA_HEADLIGHT_STATE", state));
+            fl().log("DN", "高德大灯回复 10017 → " + (on ? "开(0)" : "关(1)"));
+        } catch (RuntimeException failure) {
+            fl().log("DN", "高德大灯回复失败 " + failure);
+        }
+    }
+
+    /** 车机 Settings 索引和系统广播仅在尚未取得真实灯光时补充昼夜模式。 */
+    public synchronized void bridgeDayNightToAmap(boolean night, String source) {
+        if (car.headlightsOn() == null) syncDayNightToAmap(night, source);
+    }
+
+    private void syncDayNightToAmap(boolean night, String source) {
+        if (amapNightKnown && amapNight == night) return;
+        amapNightKnown = true;
+        amapNight = night;
+        sendDayNightToAmap(night, source);
+        scheduleDayNightRetry();
+    }
+
+    private synchronized void onAmapDayNightFeedback(boolean night) {
+        boolean matched = amapNightKnown && amapNight == night;
+        if (matched) cancelDayNightRetry();
+        fl().log("DN", "高德昼夜反馈 " + (night ? "夜间(38)" : "日间(37)") + " 与当前目标一致=" + matched);
+    }
+
+    /** 断流后补发一次。即使广播连续，高德的 60020 也需要单独答复。 */
+    public void onAmapFrameReceived(boolean dayNightRequested) {
+        long now = SystemClock.elapsedRealtime();
+        if (lastAmapFrameAt == 0 || now - lastAmapFrameAt > AMAP_FRAME_GAP_MS) {
+            fl().recordAmapEnvironment("高德广播恢复");
+            if (lastAmapFrameAt > 0) fl().log("ANAVI", "广播恢复，间隔ms=" + (now - lastAmapFrameAt));
+        }
+        refreshAmapGeneration();
+        synchronized (this) {
+            boolean resumed = lastAmapFrameAt == 0 || now - lastAmapFrameAt > AMAP_FRAME_GAP_MS;
+            if (amapNightKnown && (dayNightRequested || resumed)) {
+                sendDayNightToAmap(amapNight, dayNightRequested ? "高德查询60020" : "高德启动补发");
+                if (resumed) scheduleDayNightRetry();
+            } else if (dayNightRequested) {
+                fl().log("DN", "高德查询60020，等待车机昼夜信号");
+            }
+            lastAmapFrameAt = now;
+        }
+    }
+
+    private void checkBackgroundSetting() {
+        if (!loggingEnabled()) {
+            settingRequested = false;
+            return;
+        }
+        if (settingRequested || lastAmapFrameAt == 0
+                || SystemClock.elapsedRealtime() - lastAmapFrameAt > AMAP_FRAME_GAP_MS) return;
+        settingRequested = true;
+        try {
+            String pkg = AmapControl.targetPkg(ctx);
+            ctx.sendBroadcast(new Intent("AUTONAVI_STANDARD_BROADCAST_RECV")
+                    .setPackage(pkg).putExtra("KEY_TYPE", 12007)
+                    .putExtra("EXTRA_SETTING_TYPE", 1));
+            for (int request = 0; request <= 1; request++) {
+                ctx.sendBroadcast(new Intent("AUTONAVI_STANDARD_BROADCAST_RECV")
+                        .setPackage(pkg).putExtra("KEY_TYPE", 12404)
+                        .putExtra("EXTRA_REQUEST_AUTO_STATE", request));
+            }
+            fl().log("AMAP_SETTING", "查询后台巡航播报开关 12007、窗口和引导状态 12404");
+        } catch (RuntimeException failure) {
+            fl().log("AMAP_SETTING", "查询失败 " + failure);
+        }
+    }
+
+    private void scheduleDayNightRetry() {
+        main.removeCallbacks(dayNightRetry);
+        dayNightRetryIndex = 0;
+        main.postDelayed(dayNightRetry, DAY_NIGHT_RETRY_MS[0]);
+    }
+
+    private void cancelDayNightRetry() {
+        main.removeCallbacks(dayNightRetry);
+        dayNightRetryIndex = DAY_NIGHT_RETRY_MS.length;
+    }
+
+    private void refreshAmapGeneration() {
+        long generation = fl().amapGeneration();
+        if (generation == guide.amapGeneration) return;
+        naviVolumeBridge.reset("高德安装变化");
+        clearNavigation();
+        synchronized (keyTypeCounts) {
+            keyTypeCounts.clear();
+            anaviTotal = 0;
+        }
+        synchronized (tl) {
+            // 换包后是新的会话，旧路口的防闪烁冷却不能挡住原版的第一盏灯。
+            tl.clearedAt = 0;
+            tl.framesPatched = 0;
+            tl.framesVanilla = 0;
+            tl.framesRoute = 0;
+            tl.framesCruise = 0;
+            tl.sourceSwitches = 0;
+            tl.conflictCount = 0;
+            tl.prevStatus = -99;
+            tl.prevStatusAt = 0;
+            tl.prevFrameDirection = TrafficSignal.UNKNOWN;
+            tl.lastPatchedCount = -1;
+            tl.lastPatchedJson = null;
+            tl.lastFramePatched = false;
+        }
+        synchronized (this) {
+            cancelDayNightRetry();
+            headlightRequested = false;
+            lastAmapFrameAt = 0;
+            guide.amapGeneration = generation;
+        }
+        amapWindow = "未知";
+        amapGuidance = "未知";
+        settingRequested = false;
+        lastNavigationPresentation = "";
+        laneFrames = 0;
+        laneValidFrames = 0;
+        laneDisabledFrames = 0;
+        laneInvalidFrames = 0;
+        prevPatchedCount = Integer.MIN_VALUE;
+        fl().log("AMAP_ENV", "高德已更换，清除旧灯态、车道及计数");
+    }
+
+    private void sendDayNightToAmap(boolean night, String reason) {
+        try {
+            ctx.sendBroadcast(AmapControl.request(ctx, 10048).putExtra("EXTRA_DAY_NIGHT_MODE", night ? 2 : 1));
+            fl().log("DN", "高德昼夜请求(" + reason + ") → "
+                    + (night ? "夜间(2)" : "日间(1)"));
+        } catch (Throwable t) {
+            fl().log("DN", "高德昼夜桥接失败 " + t);
+        }
     }
 
     /** v3.3.2: lights are authoritative once the car actually delivers them. */

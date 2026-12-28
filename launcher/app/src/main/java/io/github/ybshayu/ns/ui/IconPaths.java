@@ -232,10 +232,11 @@ public final class IconPaths {
             case 5:
                 return M_AHEAD_R;
             case 8:
-                /* v1.9.15：实车日志（2026-10-16）证明这个高德版本的 ICON=8 是**直行**
-                 * ——280 帧连续出现在"下一路口 1km、剩余 5km、车速 50"的直行路段；
-                 * 9 保留直行兜底。 */
-                return M_STRAIGHT;
+                /* v3.6.2：8 = 掉头（撤回 v1.9.15 的「8=直行」误判）。
+                 * 证据见 IconAssets.hero 的同名注释：ICON=8 的 29 个"距动作<=60m"
+                 * 帧里有 20 次随后 40 秒内车头翻转 >140°，比例 69%，
+                 * 而 ICON=2/3 只有 3~5%。9 保留直行。 */
+                return M_UTURN;
             case 9:
                 return M_STRAIGHT;
             case 10:
@@ -289,8 +290,8 @@ public final class IconPaths {
             case 5:
                 return "右前方";
             case 8:
-                /* v1.9.15：实车日志 ICON=8 = 直行（见上） */
-                return "直行";
+                /* v3.6.2：8 = 掉头（见上） */
+                return "掉头";
             case 9:
                 return "直行";
             case 10:

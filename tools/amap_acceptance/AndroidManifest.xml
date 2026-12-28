@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.ybshayu.ns.amapcheck" android:versionCode="1" android:versionName="1">
+    <uses-sdk android:minSdkVersion="19" android:targetSdkVersion="28" />
+    <application android:debuggable="true" android:label="NiSA高德协议验收" />
+    <instrumentation android:name="io.github.ybshayu.ns.amapcheck.InteropCheck"
+        android:targetPackage="io.github.ybshayu.ns.amapcheck" />
+</manifest>

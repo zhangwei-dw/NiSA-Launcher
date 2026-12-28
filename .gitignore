@@ -50,3 +50,8 @@ _nav_demo/
 # 视频素材总览（本地素材，不入库）
 _素材总览/
 _素材总览.zip
+
+# Local delivery files and platform metadata
+.DS_Store
+deliverables/
+*.idsig

@@ -1,6 +1,9 @@
 package io.github.ybshayu.ns.diag;
 
 import android.content.Context;
+import android.content.BroadcastReceiver;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.os.Environment;
 import android.os.SystemClock;
 import android.util.Log;
@@ -59,6 +62,8 @@ public final class FlightLog {
     private int markCount;
     private long startedAt;
     private boolean reportedFail;
+    private String lastAmapIdentity;
+    private volatile long amapGeneration;
 
     private FlightLog(Context c) {
         ctx = c.getApplicationContext();
@@ -66,6 +71,25 @@ public final class FlightLog {
         /* v2.1.8：原来这里写 "记录启动 v…"，但此刻 logEnabled 还是 false
          * （字段初始化在构造体之前），这句永远被 log() 丢掉。版本行改由
          * setLogEnabled(true) 负责写。 */
+        /* v3.9.3：先恢复上次的开关状态，再启动定时器。
+         * 原来每次重启都复位成 OFF，导致「上车测完、拔电、回来读日志」这条
+         * 链路中间只要重启过一次，日志就是空的。 */
+        try {
+            if (ctx.getSharedPreferences("nisa_prefs", android.content.Context.MODE_PRIVATE)
+                    .getBoolean(PREF_LOG_ON, false)) {
+                logEnabled = true;
+                mirrorEnabled = true;
+                logSync("FLIGHT", "日志记录已恢复（上次开启，重启后自动继续）");
+                logSync("FLIGHT", "版本 v" + ver());
+                logSync("FLIGHT", "高德 " + amapFingerprint());
+                logSync("FLIGHT", "设备 " + android.os.Build.MODEL
+                        + " Android " + android.os.Build.VERSION.RELEASE
+                        + "(" + android.os.Build.VERSION.SDK_INT + ")");
+            }
+        } catch (Throwable ignored) {
+        }
+        recordAmapEnvironment("NiSA进程启动");
+        watchAmapPackages();
         startAutoFlush();
         cleanupOldLogs();
     }
@@ -84,10 +108,7 @@ public final class FlightLog {
     // v3.7.0: user-controlled logging (settings page switch). OFF stops every
     // write AND the USB mirror - for long-term use the head unit storage and
     // the stick must not grow forever.
-    // v3.9.2: default OFF. Daily logs are <1 MB and old ones are pruned at 14
-    // days, but the user asked for zero background writes in normal use - the
-    // switch stays OFF until turned on in settings, and resets to OFF on every
-    // boot (diagnose-then-forget: turn it on for one run, analyse, done).
+    private static final String PREF_LOG_ON = "flightLogOn";
     private volatile boolean logEnabled = false;
     private volatile boolean mirrorEnabled = false;
 
@@ -108,12 +129,25 @@ public final class FlightLog {
              * logEnabled 还是 false 的时候写的，会被 log() 直接丢掉——
              * 所以 2026-10-28 那份日志从头到尾找不到版本号。 */
             logSync("FLIGHT", "版本 v" + ver());
+            logSync("FLIGHT", "高德 " + amapFingerprint());
+            logSync("FLIGHT", "设备 " + android.os.Build.MODEL
+                    + " Android " + android.os.Build.VERSION.RELEASE
+                    + "(" + android.os.Build.VERSION.SDK_INT + ")");
+            recordAmapEnvironment("开启日志");
         } else {
             logSync("FLIGHT", "日志记录已关闭（U盘镜像同步停止）");
             logEnabled = false;
             mirrorEnabled = false;
         }
-    }    /** v3.7.0: delete ALL log-*.txt today included, both dirs (settings button). */
+        /* v3.9.3：状态落盘，重启后由构造函数读回。 */
+        try {
+            ctx.getSharedPreferences("nisa_prefs", android.content.Context.MODE_PRIVATE)
+                    .edit().putBoolean(PREF_LOG_ON, en).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** v3.7.0: delete ALL log-*.txt today included, both dirs (settings button). */
     public void cleanNow() {
         submit(new Runnable() {
             @Override
@@ -168,6 +202,7 @@ public final class FlightLog {
             s.scheduleWithFixedDelay(new Runnable() {
                 @Override
                 public void run() {
+                    if (logEnabled) recordAmapEnvironment("定时核对");
                     pollUsb(true);
                 }
             }, AUTO_FLUSH_MS, AUTO_FLUSH_MS,
@@ -220,6 +255,111 @@ public final class FlightLog {
         }
     }
 
+    /* v3.9.3：高德环境指纹。
+     *
+     * 为什么必须有：2026-12 换上了「已导入巡航补丁」的改签名包，而日志里只记
+     * NiSA 自己的版本，事后完全无法判断某份日志跑在哪个高德上。签名摘要能一眼
+     * 区分原厂包和改签名包——两者行为不同（改签名包会额外发 60073）。
+     *
+     * 已知摘要（SHA-256 前 16 位）：
+     *   b36c0b80cb2417e7  原厂 autonavi/minimap 签名
+     *   a40da80a59d170ca  AOSP 平台测试签名（改包重签常用）
+     */
+    private static final String AMAP_PKG = "com.autonavi.amapauto";
+
+    /** 跟随设置里的高德控制包（兼容改包名/共存版）；查询失败回退官方包名。 */
+    private String amapPkg() {
+        try {
+            return new io.github.ybshayu.ns.data.Prefs(ctx).getAmapPkg();
+        } catch (Throwable t) {
+            return AMAP_PKG;
+        }
+    }
+
+    private String amapFingerprint() {
+        try {
+            android.content.pm.PackageInfo pi = ctx.getPackageManager()
+                    .getPackageInfo(amapPkg(), android.content.pm.PackageManager.GET_SIGNATURES);
+            StringBuilder sb = new StringBuilder();
+            sb.append(pi.versionName).append(" (").append(pi.versionCode).append(')');
+            String sig = signaturePrefix(pi);
+            sb.append(" 签名=").append(sig);
+            String known = knownSigner(sig);
+            if (known != null) sb.append('(').append(known).append(')');
+            /* 首次安装时间能区分「升级覆盖」和「卸载重装」：换签名必须卸载重装，
+             * 所以首次安装时间很新就说明这个包是刚换过的。 */
+            SimpleDateFormat installDate = new SimpleDateFormat("yyyyMMdd");
+            sb.append(" 首装=").append(installDate.format(new Date(pi.firstInstallTime)));
+            if (pi.lastUpdateTime != pi.firstInstallTime) {
+                sb.append(" 更新=").append(installDate.format(new Date(pi.lastUpdateTime)));
+            }
+            sb.append(" 首装毫秒=").append(pi.firstInstallTime)
+                    .append(" 更新毫秒=").append(pi.lastUpdateTime);
+            return sb.toString();
+        } catch (Throwable t) {
+            /* 没装 / 查询失败都要落日志，否则「高德没装」和「日志没写」分不清 */
+            return "未安装或查询失败(" + t.getClass().getSimpleName() + ")";
+        }
+    }
+
+    private static String signaturePrefix(android.content.pm.PackageInfo pi) {
+        try {
+            android.content.pm.Signature[] sigs = pi.signatures;
+            if (sigs == null || sigs.length == 0) return "?";
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] d = md.digest(sigs[0].toByteArray());
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 8 && i < d.length; i++) {
+                sb.append(String.format("%02x", Integer.valueOf(d[i] & 0xff)));
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "?";
+        }
+    }
+
+    private static String knownSigner(String prefix) {
+        if (prefix == null) return null;
+        if (prefix.equals("b36c0b80cb2417e7")) return "原厂签名";
+        if (prefix.equals("a40da80a59d170ca")) return "平台测试签名/改包";
+        return null;
+    }
+
+    public synchronized void recordAmapEnvironment(String reason) {
+        String identity = amapFingerprint();
+        if (identity.equals(lastAmapIdentity)) return;
+        if (lastAmapIdentity != null) amapGeneration++;
+        lastAmapIdentity = identity;
+        if (logEnabled) log("AMAP_ENV", "高德身份变化(" + reason + ") 序号=" + amapGeneration + " " + identity);
+    }
+
+    public long amapGeneration() {
+        return amapGeneration;
+    }
+
+    private void watchAmapPackages() {
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_PACKAGE_ADDED);
+        filter.addAction(Intent.ACTION_PACKAGE_REMOVED);
+        filter.addAction(Intent.ACTION_PACKAGE_REPLACED);
+        filter.addAction(Intent.ACTION_PACKAGE_CHANGED);
+        filter.addDataScheme("package");
+        try {
+            ctx.registerReceiver(new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (intent == null || intent.getData() == null
+                            || !amapPkg().equals(intent.getData().getSchemeSpecificPart())) return;
+                    if (logEnabled) log("AMAP_ENV", "安装事件 " + intent.getAction()
+                            + " 覆盖安装=" + intent.getBooleanExtra(Intent.EXTRA_REPLACING, false));
+                    recordAmapEnvironment("安装事件");
+                }
+            }, filter);
+        } catch (Throwable failure) {
+            log("AMAP_ENV", "安装监听失败，使用定时核对 " + failure);
+        }
+    }
+
     public static synchronized FlightLog get(Context c) {
         if (sInstance == null) sInstance = new FlightLog(c);
         return sInstance;
@@ -228,10 +368,13 @@ public final class FlightLog {
     public void log(String tag, String msg) {
         // v3.7.0: user switch - OFF stops queueing entirely (no file, no mirror)
         if (!logEnabled) return;
-        String line = "[" + ts.format(new Date()) + "][" + tag + "] " + msg;
+        enqueue(tag, msg);
+    }
+
+    private void enqueue(String tag, String msg) {
         synchronized (lock) {
             if (pending.size() >= PENDING_MAX) pending.pollFirst();
-            pending.addLast(line);
+            pending.addLast("[" + ts.format(new Date()) + "][" + tag + "] " + msg);
         }
     }
 
@@ -303,11 +446,7 @@ public final class FlightLog {
      * 而日志开关的意图是"停掉后台噪音"，不该拦用户主动的操作。
      */
     public void logForce(String tag, String msg) {
-        String line = "[" + ts.format(new Date()) + "][" + tag + "] " + msg;
-        synchronized (lock) {
-            if (pending.size() >= PENDING_MAX) pending.pollFirst();
-            pending.addLast(line);
-        }
+        enqueue(tag, msg);
         try {
             doFlush();
             doBackupToUsb(true);
@@ -413,11 +552,15 @@ public final class FlightLog {
     }
 
     private File resolveFile() {
+        String fileName;
+        synchronized (day) {
+            fileName = "log-" + day.format(new Date()) + ".txt";
+        }
         // primary: shared external (the car writes here, CarProbe-proven)
         try {
             File base = new File(Environment.getExternalStorageDirectory(), DIR);
             if (!base.exists()) base.mkdirs();
-            File f = new File(base, "log-" + day.format(new Date()) + ".txt");
+            File f = new File(base, fileName);
             if (base.canWrite() || f.canWrite()) return f;
             if (!f.exists()) {
                 try {
@@ -432,7 +575,7 @@ public final class FlightLog {
             File base = ctx.getExternalFilesDir(null);
             if (base == null) base = ctx.getFilesDir();
             if (!base.exists()) base.mkdirs();
-            return new File(base, "log-" + day.format(new Date()) + ".txt");
+            return new File(base, fileName);
         } catch (Throwable t) {
             return null;
         }
