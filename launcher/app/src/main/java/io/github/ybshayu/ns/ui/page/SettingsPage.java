@@ -11,17 +11,22 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.text.InputType;
 import android.view.Gravity;
+import android.view.inputmethod.InputMethodManager;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 import io.github.ybshayu.ns.R;
+import io.github.ybshayu.ns.data.AmapInputTips;
 import io.github.ybshayu.ns.data.CarModelStore;
 import io.github.ybshayu.ns.data.DataHub;
 import io.github.ybshayu.ns.data.Health;
@@ -64,6 +69,8 @@ public class SettingsPage extends Page {
         void onMinimGlassChanged();
         /** v1.1.1：车辆模型切换，极简页导航卡立即换图。 */
         void onCarModelChanged();
+        /** v1.1.5：常用地址（第三个快捷入口）变更，刷新快捷按钮名称。 */
+        void onCustomAddrChanged();
         void onColorsChanged();
         void onWeatherCity(int adcode, String name);
         void onWeatherRefresh();
@@ -132,6 +139,12 @@ public class SettingsPage extends Page {
     private TextView carModelDesc;
     private View carModelOverlay;
 
+    /* v1.1.5：第三个导航快捷入口——常用地址（学校） */
+    private TextView customAddrDesc;
+    private View customAddrOverlay;
+    private boolean addrGeocoding;
+    private int addrSearchToken;
+
     /* v1.1.2：自定义车模——存储文件选择器 + 权限 */
     private static final int REQ_CAR_STORAGE = 4207;
     private static final int CAR_SCAN_MAX = 40;
@@ -197,8 +210,7 @@ public class SettingsPage extends Page {
          * 三档（优先级最高），再放一个开关就是两处控制同一件事。 */
         c1.addView(rowToggle(c, 0, "导航时压暗壁纸", "导航中降低壁纸亮度"),
                 Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        c1.addView(rowToggle(c, 1, "卡片页显示导航信息", "关闭后卡片页仅剩天气/音乐/应用三卡"),
-                Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        /* v1.1.4：卡片页固定隐藏导航/巡航信息，原「卡片页显示导航信息」开关移除。 */
         c1.addView(rowToggle(c, 2, "信息页显示驾驶信息", "关闭后只保留天气与音乐，导航/灯组/车道/车速全隐藏"),
                 Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         c1.addView(rowToggle(c, 6, "原车导航独立音量", "高德播报时，旋钮和音量键调节导航音量"),
@@ -215,6 +227,7 @@ public class SettingsPage extends Page {
         /* v1.1.1：极简页车辆模型（内置车模图片点选） */
         c1.addView(carModelRow(c), Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         c1.addView(amapPkgRow(c), Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        c1.addView(customAddrRow(c), Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         c1.addView(link(c, "场景助手", "上车欢迎 · 下班回家…", 1));
         c1.addView(link(c, "壁纸", "昼夜双槽 · U 盘导入", 2));
         c1.addView(weatherRow(c));
@@ -620,6 +633,7 @@ public class SettingsPage extends Page {
     /** 高德控制包选择浮层（内嵌 View，车机上 Dialog 会渲染成黑块）。 */
     private void showAmapPkgPicker() {
         dismissAmapPicker();
+        dismissCustomAddrEditor();
         dismissCarModelPicker();
         final Context c = getContext();
         final java.util.ArrayList<String> pkgs = installedAmapPkgs();
@@ -2195,10 +2209,477 @@ public class SettingsPage extends Page {
         return box;
     }
 
+    /* ================= v1.1.6：常用地址（输入提示接口 + 离线重放） ================= */
+
+    /** 常用地址行：副标题显示名称 + 坐标状态，点开编辑浮层。 */
+    private View customAddrRow(Context c) {
+        LinearLayout r = Ui.row(c);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(2, 11, 2, 11);
+        r.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                showCustomAddrEditor();
+            }
+        });
+
+        LinearLayout texts = Ui.col(c);
+        texts.addView(Ui.text(c, "常用地址（第三个快捷按钮）", 14, Palette.TX, false));
+        customAddrDesc = Ui.text(c, "", 11, Palette.TX, false);
+        customAddrDesc.setAlpha(0.4f);
+        texts.addView(customAddrDesc, Ui.lpm(LayoutParams.WRAP_CONTENT,
+                LayoutParams.WRAP_CONTENT, 0, 0, 2, 0, 0));
+        r.addView(texts, Ui.lp(0, LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView arrow = Ui.text(c, "›", 18, Palette.TX, false);
+        arrow.setAlpha(0.35f);
+        r.addView(arrow);
+
+        FrameLayout box = Ui.frame(c);
+        box.addView(r, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        View line = new View(c);
+        line.setBackgroundColor(0x12FFFFFF);
+        box.addView(line, Ui.flpm(LayoutParams.MATCH_PARENT, 1, Gravity.BOTTOM, 0, 0, 0, 0));
+        return box;
+    }
+
+    private void refreshCustomAddrDesc() {
+        if (customAddrDesc == null) return;
+        if (prefs == null) {
+            customAddrDesc.setText("未设置");
+            return;
+        }
+        String name = prefs.getCustomAddrName();
+        if (prefs.hasCustomAddrGeo()) {
+            customAddrDesc.setText(String.format(Locale.US, "%s · 已设坐标 %.5f, %.5f",
+                    name, prefs.getCustomAddrLat(), prefs.getCustomAddrLon()));
+        } else if (prefs.getCustomAddrText().length() > 0) {
+            customAddrDesc.setText(name + " · 未设坐标（点这里搜索选择）");
+        } else {
+            customAddrDesc.setText(name + " · 未设置地址（点这里填写）");
+        }
+    }
+
+    private EditText addrField(Context c, String hint, String value, int inputType) {
+        EditText et = new EditText(c);
+        et.setHint(hint);
+        et.setText(value == null ? "" : value);
+        et.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 13);
+        et.setTextColor(Palette.TX);
+        et.setHintTextColor(0x66FFFFFF);
+        et.setBackground(Ui.glass(10f, 0x14FFFFFF, 0x26FFFFFF));
+        et.setPadding(14, 8, 14, 8);
+        et.setSingleLine(true);
+        et.setInputType(inputType);
+        return et;
+    }
+
+    private void hideAddrKeyboard(View anchor) {
+        try {
+            InputMethodManager imm = (InputMethodManager) getContext()
+                    .getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(anchor.getWindowToken(), 0);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void dismissCustomAddrEditor() {
+        addrGeocoding = false;
+        addrSearchToken++;
+        if (customAddrOverlay == null) return;
+        ViewGroup p = (ViewGroup) customAddrOverlay.getParent();
+        if (p != null) p.removeView(customAddrOverlay);
+        customAddrOverlay = null;
+    }
+
+    /**
+     * 常用地址编辑浮层（v1.1.6 改用高德「输入提示」接口）：
+     * 输入关键词 → 返回候选列表 → 手动点选想要的位置 → 坐标自动填入 → 保存并生效。
+     * 支持「离线重放」：只读取已保存的接口返回（内置两份真实样本 + 本机缓存的联网结果），不调用 API。
+     */
+    private void showCustomAddrEditor() {
+        dismissCustomAddrEditor();
+        dismissAmapPicker();
+        dismissCarModelPicker();
+        dismissCarFilePicker();
+        final Context c = getContext();
+        final Prefs p0 = prefs != null ? prefs : new Prefs(c.getApplicationContext());
+
+        final FrameLayout scrim = Ui.frame(c);
+        scrim.setBackgroundColor(0xF4080B12);
+        scrim.setPadding(44, 20, 44, 20 + DOCK_SPACE);
+        scrim.setClickable(true);
+
+        LinearLayout col = Ui.col(c);
+        scrim.addView(col, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        /* 顶部标题 + 离线重放开关 + 关闭 */
+        LinearLayout head = Ui.row(c);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(Ui.text(c, "常用地址 · 选择位置", 18, Palette.TX, true));
+        head.addView(Ui.spacer(c));
+        final TextView replayBtn = Ui.text(c, "", 12, Palette.TX, true);
+        replayBtn.setBackground(Ui.glass(11f, 0x14FFFFFF, 0x2EFFFFFF));
+        replayBtn.setPadding(14, 8, 14, 8);
+        head.addView(replayBtn, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 12, 0, 0));
+        final TextView close = Ui.text(c, "关闭", 13, Palette.TX, false);
+        close.setBackground(Ui.glass(11f, 0x0FFFFFFF, 0x28FFFFFF));
+        close.setPadding(16, 8, 16, 8);
+        head.addView(close);
+        col.addView(head, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        /* 表单区（固定不滚动，保证按钮与输入框始终可见） */
+        LinearLayout form = Ui.col(c);
+        form.setPadding(0, 10, 0, 4);
+        col.addView(form, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        /* 第一行：按钮名称 + 经纬度 */
+        LinearLayout rowA = Ui.row(c);
+        final EditText nameEt = addrField(c, "按钮名称（默认 学校）", p0.getCustomAddrName(),
+                InputType.TYPE_CLASS_TEXT);
+        final String initCoord = p0.hasCustomAddrGeo()
+                ? String.format(Locale.US, "%.6f,%.6f", p0.getCustomAddrLat(), p0.getCustomAddrLon())
+                : "";
+        final EditText coordEt = addrField(c, "经纬度：纬度,经度", initCoord,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        rowA.addView(nameEt, Ui.lpm(0, 42, 1f, 0, 0, 0, 0));
+        rowA.addView(coordEt, Ui.lpm(0, 42, 1.35f, 10, 0, 0, 0));
+        form.addView(rowA, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        /* 第二行：关键词 + 城市 + 搜索按钮 */
+        LinearLayout rowB = Ui.row(c);
+        rowB.setGravity(Gravity.CENTER_VERTICAL);
+        final EditText kwEt = addrField(c, "关键词，如 深圳大学 / 科技园",
+                p0.getCustomAddrText().length() > 0 ? p0.getCustomAddrText() : "",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        final EditText cityEt = addrField(c, "城市(可空)", p0.getCustomAddrCity(),
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        final TextView searchBtn = Ui.text(c, "搜索候选", 13, 0xFFFFFFFF, true);
+        searchBtn.setBackground(Ui.glass(11f, Palette.ACC, Palette.ACC));
+        searchBtn.setGravity(Gravity.CENTER);
+        rowB.addView(kwEt, Ui.lpm(0, 42, 1f, 0, 8, 0, 0));
+        rowB.addView(cityEt, Ui.lpm(0, 42, 0.42f, 10, 8, 0, 0));
+        rowB.addView(searchBtn, Ui.lpm(116, 42, 0f, 10, 8, 0, 0));
+        form.addView(rowB, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        /* 第三行：Web Key */
+        final EditText keyEt = addrField(c, "高德 Web 服务 Key",
+                p0.getAmapWebKey(), InputType.TYPE_CLASS_TEXT
+                        | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        form.addView(keyEt, Ui.lpm(LayoutParams.MATCH_PARENT, 40, 0, 0, 0, 0, 0));
+
+        /* 状态行 */
+        final TextView status = Ui.text(c, p0.hasCustomAddrGeo()
+                ? "当前已设置坐标；输入关键词点「搜索候选」，或点下方离线样例验证"
+                : "尚未设置坐标；搜索后点选候选即可填入坐标", 11, Palette.TX, false);
+        status.setAlpha(0.7f);
+        status.setSingleLine(true);
+        form.addView(status, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 6, 0, 4, 0));
+
+        /* 候选结果列表（独立滚动，占据剩余空间） */
+        final LinearLayout resultsBox = Ui.col(c);
+        final ScrollView resultsSv = new ScrollView(c);
+        resultsSv.setVerticalScrollBarEnabled(false);
+        resultsSv.addView(resultsBox, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        col.addView(resultsSv, Ui.lpm(LayoutParams.MATCH_PARENT, 0, 1f, 0, 4, 0, 0));
+
+        /* 离线样本快捷行（不消耗接口调用） */
+        LinearLayout samplesRow = Ui.row(c);
+        samplesRow.setGravity(Gravity.CENTER_VERTICAL);
+        samplesRow.addView(Ui.text(c, "离线样例", 11, Palette.TX, false), Ui.lp(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        HorizontalScrollView hsv = new HorizontalScrollView(c);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout chips = Ui.row(c);
+        hsv.addView(chips, new HorizontalScrollView.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        samplesRow.addView(hsv, Ui.lpm(0, LayoutParams.WRAP_CONTENT, 1f, 10, 6, 0, 0));
+        col.addView(samplesRow, Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        /* 底部固定保存栏 */
+        LinearLayout bottom = Ui.row(c);
+        bottom.setGravity(Gravity.CENTER_VERTICAL);
+        TextView tipTxt = Ui.text(c, "点选有坐标的候选后自动填入经纬度，按钮名称可改", 11, Palette.TX, false);
+        tipTxt.setAlpha(0.5f);
+        bottom.addView(tipTxt, Ui.lp(0, LayoutParams.WRAP_CONTENT, 1f));
+        final TextView save = Ui.text(c, "保存并生效", 14, 0xFFFFFFFF, true);
+        save.setBackground(Ui.glass(12f, Palette.ACC, Palette.ACC));
+        save.setPadding(24, 11, 24, 11);
+        save.setGravity(Gravity.CENTER);
+        bottom.addView(save, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                0, 0, 8, 0, 0));
+        col.addView(bottom, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+                0, 8, 0, 0, 0));
+
+        /* 可变状态（用单元素数组供内部类引用） */
+        final boolean[] replayMode = {p0.getTipsReplayMode()};
+        final List<AmapInputTips.Tip>[] curTips = new List[]{new ArrayList<AmapInputTips.Tip>()};
+        final int[] selectedIdx = {-1};
+        final String[] lastAutoName = {""};
+
+        final Runnable[] renderListRef = new Runnable[1];
+        final Runnable[] renderSamplesRef = new Runnable[1];
+
+        final Runnable renderList = new Runnable() {
+            public void run() {
+                resultsBox.removeAllViews();
+                if (curTips[0].isEmpty()) {
+                    TextView empty = Ui.text(c, "候选列表为空。输入关键词点「搜索候选」，或点下方「离线样例」查看已保存的返回。",
+                            12, Palette.TX, false);
+                    empty.setAlpha(0.45f);
+                    empty.setPadding(8, 14, 8, 8);
+                    resultsBox.addView(empty);
+                    return;
+                }
+                for (int i = 0; i < curTips[0].size(); i++) {
+                    final AmapInputTips.Tip t = curTips[0].get(i);
+                    final int idx = i;
+                    final boolean sel = i == selectedIdx[0];
+                    LinearLayout item = Ui.row(c);
+                    item.setGravity(Gravity.CENTER_VERTICAL);
+                    item.setPadding(14, 8, 14, 8);
+                    item.setBackground(Ui.glass(11f,
+                            !t.hasCoord ? 0x0AFFFFFF : (sel ? 0x3D4DA3FF : 0x14FFFFFF),
+                            sel ? Palette.ACC : 0x22FFFFFF));
+
+                    LinearLayout texts = Ui.col(c);
+                    TextView nm = Ui.text(c, t.name.length() > 0 ? t.name : "(未命名地点)",
+                            14, Palette.TX, sel);
+                    if (!t.hasCoord) nm.setAlpha(0.45f);
+                    texts.addView(nm);
+                    String sub = t.district;
+                    if (t.address.length() > 0) sub = (sub.length() > 0 ? sub + " · " : "") + t.address;
+                    if (sub.length() == 0) sub = "无详细地址";
+                    TextView subTv = Ui.text(c, sub, 11, Palette.TX, false);
+                    subTv.setSingleLine(true);
+                    subTv.setAlpha(t.hasCoord ? 0.6f : 0.3f);
+                    texts.addView(subTv, Ui.lpm(LayoutParams.MATCH_PARENT,
+                            LayoutParams.WRAP_CONTENT, 0, 2, 0, 0, 0));
+                    item.addView(texts, Ui.lp(0, LayoutParams.WRAP_CONTENT, 1f));
+
+                    String coordTxt = t.hasCoord
+                            ? String.format(Locale.US, "%.5f, %.5f", t.lat, t.lon) : "无坐标 · 不可选";
+                    TextView coordTv = Ui.text(c, coordTxt, 11,
+                            t.hasCoord ? Palette.ACC : Palette.TX, t.hasCoord);
+                    coordTv.setAlpha(t.hasCoord ? 0.95f : 0.35f);
+                    item.addView(coordTv, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                            0, 10, 0, 0, 0));
+
+                    item.setOnClickListener(new OnClickListener() {
+                        public void onClick(View v) {
+                            if (!t.hasCoord) {
+                                status.setText("「" + t.name + "」没有坐标（行政区域/线路类结果），请选择其他候选");
+                                return;
+                            }
+                            selectedIdx[0] = idx;
+                            coordEt.setText(String.format(Locale.US, "%.6f,%.6f", t.lat, t.lon));
+                            String curName = nameEt.getText().toString().trim();
+                            if (curName.length() == 0 || curName.equals("学校")
+                                    || curName.equals(lastAutoName[0])) {
+                                nameEt.setText(t.name);
+                                lastAutoName[0] = t.name;
+                            }
+                            renderListRef[0].run();
+                            status.setText("已选：" + t.name + " → 坐标已填入");
+                            hideAddrKeyboard(v);
+                        }
+                    });
+                    resultsBox.addView(item, Ui.lpm(LayoutParams.MATCH_PARENT,
+                            LayoutParams.WRAP_CONTENT, 0, 0, 0, 0, 6));
+                }
+            }
+        };
+        renderListRef[0] = renderList;
+
+        final boolean[] replayHolder = replayMode;
+        replayBtn.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                replayHolder[0] = !replayHolder[0];
+                p0.setTipsReplayMode(replayHolder[0]);
+                styleReplayBtn(replayBtn, replayHolder[0]);
+                status.setText(replayHolder[0]
+                        ? "离线重放已开启：只读已保存的结果，不调用接口"
+                        : "离线重放已关闭：点「搜索候选」才联网查询一次");
+            }
+        });
+        styleReplayBtn(replayBtn, replayMode[0]);
+
+        close.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                hideAddrKeyboard(v);
+                dismissCustomAddrEditor();
+            }
+        });
+
+        final boolean[] searchRunning = {false};
+        final Runnable doSearch = new Runnable() {
+            public void run() {
+                if (searchRunning[0]) {
+                    status.setText("上一次查询尚未返回，请稍候…");
+                    return;
+                }
+                String kw = kwEt.getText().toString().trim();
+                final String city = cityEt.getText().toString().trim();
+                final String key = keyEt.getText().toString().trim();
+                final boolean replay = replayHolder[0];
+                if (kw.length() == 0) {
+                    status.setText("请先输入关键词（例如：深圳大学）");
+                    return;
+                }
+                if (!replay && key.length() == 0) {
+                    status.setText("请填写高德 Web 服务 Key（或开启离线重放使用已存结果）");
+                    return;
+                }
+                p0.setAmapWebKey(key);
+                p0.setCustomAddrCity(city);
+                hideAddrKeyboard(kwEt);
+                searchRunning[0] = true;
+                addrGeocoding = true;
+                searchBtn.setEnabled(false);
+                searchBtn.setAlpha(0.5f);
+                status.setText(replay ? "正在读取已保存的离线结果…" : "正在搜索候选（仅此一次联网）…");
+                final int token = ++addrSearchToken;
+                final Context app = c.getApplicationContext();
+                new Thread(new Runnable() {
+                    public void run() {
+                        final String fkw = kw;
+                        final AmapInputTips.Result r = AmapInputTips.query(
+                                app, fkw, city, key, replay);
+                        post(new Runnable() {
+                            public void run() {
+                                searchRunning[0] = false;
+                                addrGeocoding = false;
+                                searchBtn.setEnabled(true);
+                                searchBtn.setAlpha(1f);
+                                if (customAddrOverlay != scrim || token != addrSearchToken) return;
+                                selectedIdx[0] = -1;
+                                if (r.ok) {
+                                    curTips[0] = r.tips;
+                                    renderListRef[0].run();
+                                    String src = r.replay
+                                            ? ("离线重放 · " + ("builtin".equals(r.origin) ? "内置样本" : "本机缓存"))
+                                            : "联网返回（已存档到本机）";
+                                    status.setText(src + "：候选 " + r.tips.size()
+                                            + " 条（带坐标 " + countCoord(r.tips) + " 条），请点选");
+                                    renderSamplesRef[0].run();
+                                } else {
+                                    curTips[0] = new ArrayList<AmapInputTips.Tip>();
+                                    renderListRef[0].run();
+                                    status.setText((r.replay ? "离线重放未命中：" : "搜索失败：") + r.error);
+                                }
+                            }
+                        });
+                    }
+                }).start();
+            }
+        };
+
+        searchBtn.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                doSearch.run();
+            }
+        });
+
+        renderSamplesRef[0] = new Runnable() {
+            public void run() {
+                chips.removeAllViews();
+                List<AmapInputTips.Sample> samples = AmapInputTips.listSamples(c.getApplicationContext());
+                for (int i = 0; i < samples.size(); i++) {
+                    final AmapInputTips.Sample s = samples.get(i);
+                    TextView chip = Ui.text(c, s.keywords + "(" + s.count + ")", 11, Palette.TX, false);
+                    chip.setBackground(Ui.glass(10f, 0x14FFFFFF, 0x26FFFFFF));
+                    chip.setPadding(12, 5, 12, 5);
+                    chip.setOnClickListener(new OnClickListener() {
+                        public void onClick(View v) {
+                            /* 点离线样例 = 明确离线验证，不联网 */
+                            replayHolder[0] = true;
+                            p0.setTipsReplayMode(true);
+                            styleReplayBtn(replayBtn, true);
+                            kwEt.setText(s.keywords);
+                            cityEt.setText(s.city);
+                            doSearch.run();
+                        }
+                    });
+                    chips.addView(chip, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                            0, i == 0 ? 0 : 8, 0, 0, 0));
+                }
+            }
+        };
+        renderSamplesRef[0].run();
+        renderListRef[0].run();
+
+        save.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                hideAddrKeyboard(v);
+                String name = nameEt.getText().toString().trim();
+                if (name.length() == 0) name = "学校";
+                String kw = kwEt.getText().toString().trim();
+                String key = keyEt.getText().toString().trim();
+                String cs = coordEt.getText().toString().trim();
+                double lat = 0, lon = 0;
+                boolean geo = false;
+                if (cs.length() > 0) {
+                    String[] parts = cs.replace('，', ',').split(",");
+                    if (parts.length != 2) {
+                        status.setText("经纬度格式不对：请填 纬度,经度（例如 22.532641,113.936577）");
+                        return;
+                    }
+                    try {
+                        lat = Double.parseDouble(parts[0].trim());
+                        lon = Double.parseDouble(parts[1].trim());
+                        geo = lat > 3.0 && lat < 54.0 && lon > 72.0 && lon < 136.0;
+                    } catch (Throwable ignored) {
+                        geo = false;
+                    }
+                    if (!geo) {
+                        status.setText("经纬度超出范围：纬度 3~54、经度 72~136（中国大陆）");
+                        return;
+                    }
+                }
+                p0.setCustomAddrName(name);
+                p0.setCustomAddrText(kw);
+                p0.setCustomAddrCity(cityEt.getText().toString().trim());
+                p0.setAmapWebKey(key);
+                if (geo) p0.setCustomAddrGeo(lat, lon);
+                else p0.setCustomAddrGeo(0, 0);
+                refreshCustomAddrDesc();
+                dismissCustomAddrEditor();
+                if (listener != null) {
+                    listener.onCustomAddrChanged();
+                    listener.toast(geo ? "常用地址已保存：" + name
+                            : "已保存名称与关键词；未设坐标，导航前请先选择候选");
+                }
+            }
+        });
+
+        ViewGroup root = (host != null && host.overlayHost() != null)
+                ? host.overlayHost() : this;
+        root.addView(scrim, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        scrim.bringToFront();
+        customAddrOverlay = scrim;
+    }
+
+    private static void styleReplayBtn(TextView btn, boolean on) {
+        btn.setText(on ? "离线重放：开" : "离线重放：关");
+        btn.setBackground(Ui.glass(11f, on ? 0x3D4DA3FF : 0x14FFFFFF, on ? Palette.ACC : 0x2EFFFFFF));
+        btn.setTextColor(on ? Palette.ACC : Palette.TX);
+    }
+
+    private static int countCoord(List<AmapInputTips.Tip> tips) {
+        int n = 0;
+        for (AmapInputTips.Tip t : tips) if (t.hasCoord) n++;
+        return n;
+    }
+
     /** 离开页面时收起浮层（城市选择 / 网络诊断）。 */
     public void dismissOverlays() {
         dismissChangelog();
         dismissAmapPicker();
+        dismissCustomAddrEditor();
         dismissCarModelPicker();
         dismissCarFilePicker();
         if (cityOverlay != null) cityOverlay.setVisibility(GONE);
@@ -2228,13 +2709,14 @@ public class SettingsPage extends Page {
     public void bind(Prefs p) {
         prefs = p;
         setToggleState(switches[0], p.getNavDim());
-        setToggleState(switches[1], p.getNavInfoOn(0));
-        setToggleState(switches[2], p.getNavInfoOn(1));
-        setToggleState(switches[3], p.getHomeLock());
-        setToggleState(switches[4], p.getMinimGlass());
-        setToggleState(switches[5], p.getUsbShuffle());
-        setToggleState(switches[6], p.getNaviVoiceVolumeFollow());
+        if (switches[1] != null) setToggleState(switches[1], p.getNavInfoOn(0));
+        if (switches[2] != null) setToggleState(switches[2], p.getNavInfoOn(1));
+        if (switches[3] != null) setToggleState(switches[3], p.getHomeLock());
+        if (switches[4] != null) setToggleState(switches[4], p.getMinimGlass());
+        if (switches[5] != null) setToggleState(switches[5], p.getUsbShuffle());
+        if (switches[6] != null) setToggleState(switches[6], p.getNaviVoiceVolumeFollow());
         refreshAmapPkgDesc();
+        refreshCustomAddrDesc();
         refreshCarModelDesc();
         refreshSwatches();
         refreshCityChips();

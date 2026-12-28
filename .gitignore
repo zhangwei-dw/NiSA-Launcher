@@ -55,3 +55,6 @@ _素材总览.zip
 .DS_Store
 deliverables/
 *.idsig
+
+# 本地私有配置（高德 Web Key 等，只本地打包用，不入库）
+local.properties

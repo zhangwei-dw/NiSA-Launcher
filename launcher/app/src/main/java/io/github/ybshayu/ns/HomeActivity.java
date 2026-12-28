@@ -796,6 +796,11 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                 startAmapRoute(false);
             }
 
+            /** v1.1.5：第三个快捷入口（常用地址 / 学校）。 */
+            public void onGoCustom() {
+                startAmapCustomRoute();
+            }
+
             public void onMusicToggle() {
                 musicToggle();
             }
@@ -942,6 +947,10 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                 startAmapRoute(false);
             }
 
+            public void onGoCustom() {
+                startAmapCustomRoute();
+            }
+
             public void onSeek(float ratio) {
                 DataHub.Music m = hub.now;
                 if (m.durationMs > 0) {
@@ -1057,6 +1066,12 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                     /** v1.1.1：车辆模型切换，立即换掉极简导航卡的车模图片。 */
                     public void onCarModelChanged() {
                         if (home != null) home.refreshMinimCarModel();
+                    }
+
+                    /** v1.1.5：常用地址名称变了，刷新 Dock 与极简导航卡的第三个快捷按钮。 */
+                    public void onCustomAddrChanged() {
+                        if (home != null) home.refreshCustomLabel();
+                        if (dock != null && prefs != null) dock.setCustomLabel(prefs.getCustomAddrName());
                     }
 
                     public void onOpenPage(int which) {
@@ -1421,6 +1436,47 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                  * icon 在直行段可能是 0，不能拿来判失败。 */
                 boolean started = g.updatedMs > before && g.routeRemainDis > 0;
                 if (!started) toast("未发起导航：请确认高德已设置家/公司地址");
+            }
+        }, 25000);
+    }
+
+    /**
+     * v1.1.5：第三个快捷入口（常用地址 / 学校）。
+     *
+     * <p>流程与 {@link #startAmapRoute} 一致（先拉起高德、900ms 后发指令、1.5 秒防抖、25 秒失败提示），
+     * 区别是走 KEY_TYPE 10007 直接带经纬度与名称发终点导航，不再依赖高德里保存的家/公司地址。
+     */
+    private void startAmapCustomRoute() {
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastRoutePressMs < 1500) return;
+        if (prefs == null || !prefs.hasCustomAddrGeo()) {
+            toast("未设置「" + (prefs == null ? "学校" : prefs.getCustomAddrName())
+                    + "」坐标：请到 设置 → 常用地址 解析地址或填写经纬度");
+            return;
+        }
+        lastRoutePressMs = now;
+        final int token = ++routeToken;
+        final long before = hub.guide.updatedMs;
+        final String name = prefs.getCustomAddrName();
+        final double lat = prefs.getCustomAddrLat();
+        final double lon = prefs.getCustomAddrLon();
+        toast("正在导航去" + name);
+        hub.logPublic("NAV", name + "（常用地址）→ 拉起高德车机版 + 900ms 后发 10007 ("
+                + lat + "," + lon + ")");
+        openApp(io.github.ybshayu.ns.data.Apps.amap(this));
+        main.postDelayed(new Runnable() {
+            public void run() {
+                if (token != routeToken) return;
+                io.github.ybshayu.ns.data.AmapControl.startCustomNavigation(
+                        HomeActivity.this, name, lat, lon);
+            }
+        }, 900);
+        main.postDelayed(new Runnable() {
+            public void run() {
+                if (token != routeToken) return;
+                DataHub.Guide g = hub.guide;
+                boolean started = g.updatedMs > before && g.routeRemainDis > 0;
+                if (!started) toast("未发起导航：请检查「" + name + "」的坐标是否正确");
             }
         }, 25000);
     }
@@ -1885,6 +1941,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     /** v2.9.2：DOWN 时的绝对坐标。MOVE 里 ev.getRawX() 已经是当前点，不能拿来
      * 判"DOWN 落在哪"，必须存一份。应用条让路判定用它。 */
     private float rawDownX;
+    private float rawDownY;
     private boolean pageFired;
     /* Dock 常驻之后，落在 Dock 上的手势不再算"翻页"——否则在 Dock 上横滑
      * （比如拖进度条）会顺手把页面翻走。 */
@@ -1913,6 +1970,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                 pageDownX = ev.getX();
                 pageDownY = ev.getY();
                 rawDownX = ev.getRawX();
+                rawDownY = ev.getRawY();
                 downOnDock = dock != null && dock.getVisibility() == View.VISIBLE
                         && dock.getGlobalVisibleRect(dockHit)
                         && dockHit.contains((int) ev.getRawX(), (int) ev.getRawY());
@@ -2020,7 +2078,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                     float need = gestureW > 0 ? gestureW * 0.10f : SWIPE_MIN;
                     int swipeDir = dx < 0 ? -1 : 1;
                     if (Math.abs(dx) > need && Math.abs(dx) > Math.abs(dy) * 1.6f
-                            && !home.canSwipeAppsAt(rawDownX, swipeDir)
+                            && !home.canSwipeAppsAt(rawDownX, rawDownY, swipeDir)
                             && !homeLocked()
                             && (quickPanel == null || !quickPanel.isShowing())) {
                         pageFired = true;

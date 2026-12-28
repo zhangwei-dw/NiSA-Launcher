@@ -84,6 +84,12 @@ public class AppCard extends FrameLayout implements AppRepo.Listener {
         };
         hs.setHorizontalScrollBarEnabled(false);
         hs.setOverScrollMode(OVER_SCROLL_NEVER);
+        /* v1.1.4：卡片页应用卡作为可横滑列表，开启平滑滚动与两侧淡出提示，
+         * 让用户能看出右侧还有应用。 */
+        hs.setSmoothScrollingEnabled(true);
+        hs.setHorizontalFadingEdgeEnabled(true);
+        hs.setFadingEdgeLength(18);
+        hs.setWillNotDraw(false);
         strip = Ui.row(c);
         strip.setPadding(0, 2, 0, 2);
         hs.addView(strip, new FrameLayout.LayoutParams(
@@ -115,12 +121,12 @@ public class AppCard extends FrameLayout implements AppRepo.Listener {
      * @param rawX 触点绝对坐标（dispatchTouchEvent 里的 ev.getRawX()）
      * @param dir  滑动方向：-1 = 往左滑（内容右移），+1 = 往右滑
      */
-    public boolean canSwipeAppsAt(float rawX, int dir) {
+    public boolean canSwipeAppsAt(float rawX, float rawY, int dir) {
         android.graphics.Rect r = new android.graphics.Rect();
         if (!hs.getGlobalVisibleRect(r)) return false;
-        /* 只判横坐标：应用条是全宽条带，触点在哪一行都算（y 不能传 0——
-         * Rect.contains 要求 y 也在界内，条带 top≈765，传 0 永远 false，
-         * 让路就废了，首装实测踩到）。 */
+        /* 只判横坐标：全局可见矩形与 Activity 收到的原始纵坐标在缩放/状态栏
+         * 偏移下并不总一致，按 y 过滤会让横滑让路失效（v1.1.4 实测）。
+         * 应用条是卡片页最底部的整条区域，横坐标落在条内即视为操作应用卡。 */
         if (rawX < r.left || rawX > r.right) return false;
         if (dir < 0) return hs.canScrollHorizontally(1);   // 还有右边内容可看
         if (dir > 0) return hs.canScrollHorizontally(-1);  // 还有左边内容可看

@@ -10,6 +10,7 @@ import android.widget.TextView;
 
 import io.github.ybshayu.ns.R;
 import io.github.ybshayu.ns.data.DataHub;
+import io.github.ybshayu.ns.data.Prefs;
 import io.github.ybshayu.ns.ui.LaneStripView;
 import io.github.ybshayu.ns.ui.Palette;
 import io.github.ybshayu.ns.ui.Ui;
@@ -30,7 +31,7 @@ import io.github.ybshayu.ns.ui.home.TrafficSignalStrip;
  * 红绿灯    theme_tl_r / theme_tl_g（50×50）
  * 电子眼    theme_widget_nav_camera_speed 限速圆牌 + 车速/距电子眼
  * cj 信息条 theme_minim_item_nav_bottom_bg 胶囊 + nav_jy 路况 + nav_exit 退出
- * 快捷行    nav_amap / nav_jia / nav_gongsi（45×45）
+ * 快捷行    v1.1.5 起隐藏高德按钮，改为 回家 / 公司 / 学校（名称可配）
  * 路况条    6dp 色段
  * </pre>
  *
@@ -42,6 +43,8 @@ public class MinimNavCard extends RoundedCard {
         void onOpenNav();
         void onGoHome();
         void onGoCompany();
+        /** v1.1.5：第三个快捷入口（自定义地址 / 学校）。 */
+        void onGoCustom();
         /** 导航卡右侧的 X：向高德发 10010，真正结束导航（不是拉起高德）。 */
         void onExitNav();
         /** 极简页左上角的 NiSA：切昼夜（顶栏隐藏后保留这个入口）。 */
@@ -73,6 +76,8 @@ public class MinimNavCard extends RoundedCard {
     private final TextView cjEst;
     private final LinearLayout quickRow;
     private final LinearLayout tmcBar;
+    /** v1.1.5：第三个快捷按钮文字，名称可在设置里改。 */
+    private TextView quickCustomLabel;
 
     private Listener listener;
     private boolean expanded;
@@ -242,11 +247,12 @@ public class MinimNavCard extends RoundedCard {
         cjBar.addView(exitIco, Ui.lpm(34, 34, 0, 12, 0, 0, 0));
         col.addView(cjBar, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 24, 14, 24, 0));
 
-        /* ---- 快捷行（nav_amap / nav_jia / nav_gongsi） ---- */
+        /* ---- 快捷行（v1.1.5：隐藏高德按钮，显示 回家 / 公司 / 学校） ---- */
         quickRow = Ui.row(c);
-        quickRow.addView(quickBtn(c, io.github.ybshayu.ns.ui.IconPaths.NAVI, "高德", 0), Ui.lp(0, 52, 1f));
-        quickRow.addView(quickBtn(c, io.github.ybshayu.ns.ui.IconPaths.HOUSE, "回家", 1), Ui.lpm(0, 52, 1f, 12, 0, 0, 0));
+        quickRow.addView(quickBtn(c, io.github.ybshayu.ns.ui.IconPaths.HOUSE, "回家", 1), Ui.lp(0, 52, 1f));
         quickRow.addView(quickBtn(c, io.github.ybshayu.ns.ui.IconPaths.OFFICE, "公司", 2), Ui.lpm(0, 52, 1f, 12, 0, 0, 0));
+        quickRow.addView(quickBtn(c, io.github.ybshayu.ns.ui.IconPaths.SCHOOL,
+                new Prefs(c).getCustomAddrName(), 3), Ui.lpm(0, 52, 1f, 12, 0, 0, 0));
         col.addView(quickRow, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 20, 14, 20, 22));
 
         /* ---- 路况条（6dp 色段，贴底） ---- */
@@ -268,16 +274,25 @@ public class MinimNavCard extends RoundedCard {
         ico.setScaleType(ImageView.ScaleType.FIT_CENTER);
         b.addView(ico, Ui.lp(22, 22));
         TextView t = Ui.text(c, label, 13, MinimSkin.tx(), false);
+        if (which == 3) quickCustomLabel = t;
         b.addView(t, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 7, 0, 0, 0));
         b.setOnClickListener(new OnClickListener() {
             public void onClick(View v) {
                 if (listener == null) return;
                 if (which == 0) listener.onOpenNav();
                 else if (which == 1) listener.onGoHome();
-                else listener.onGoCompany();
+                else if (which == 2) listener.onGoCompany();
+                else listener.onGoCustom();
             }
         });
         return b;
+    }
+
+    /** v1.1.5：设置页改了常用地址名称后刷新第三个快捷按钮文字。 */
+    public void setCustomLabel(String label) {
+        if (quickCustomLabel == null) return;
+        String s = (label == null || label.trim().length() == 0) ? "学校" : label.trim();
+        if (!s.equals(quickCustomLabel.getText().toString())) quickCustomLabel.setText(s);
     }
 
     public void setListener(Listener l) {

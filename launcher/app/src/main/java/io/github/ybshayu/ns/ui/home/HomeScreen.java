@@ -50,6 +50,8 @@ public class HomeScreen extends FrameLayout {
         void onSearch();
         void onGoHome();
         void onGoCompany();
+        /** v1.1.5：第三个快捷入口（自定义地址 / 学校）。 */
+        void onGoCustom();
         void onMusicToggle();
         void onMusicPrev();
         void onMusicNext();
@@ -96,8 +98,6 @@ public class HomeScreen extends FrameLayout {
     private final TravelCard travelCard;
     private final MusicCard musicCard;
     private final AppCard appCard;
-    /** v2.3.0：卡片主页的导航/巡航区（与信息页共用 NavZone）。 */
-    private final NavZone navZone;
 
     private final AppCard appCardRef;
 
@@ -158,6 +158,10 @@ public class HomeScreen extends FrameLayout {
 
             public void onGoCompany() {
                 l.onGoCompany();
+            }
+
+            public void onGoCustom() {
+                l.onGoCustom();
             }
 
             public void onOpenApp(AppRepo.Entry e) {
@@ -233,12 +237,9 @@ public class HomeScreen extends FrameLayout {
         cards.addView(musicCard, Ui.lpm(0, LayoutParams.MATCH_PARENT, W_MUSIC_ACTIVE, 18, 0, 0, 0));
         cards.addView(appCard, Ui.lpm(0, LayoutParams.MATCH_PARENT, W_APP_ACTIVE, 18, 0, 0, 0));
 
-        /* v2.3.0：主页 = 导航/巡航区（与信息页共用 NavZone，绝对坐标照搬）+ 底部三卡。
-         * 导航区先加（在下层），三卡后加（在上层），两者区域不重叠。 */
+        /* v1.1.4：卡片页隐藏导航/巡航信息（导航区保留在信息页与极简页），
+         * 页面只留底部三卡；应用卡为横滑列表。 */
         FrameLayout homeBox = new FrameLayout(c);
-        navZone = new NavZone(c);
-        homeBox.addView(navZone, Ui.flpm(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT,
-                Gravity.TOP, 0, 0, 0, 0));
         homeBox.addView(cards, Ui.flpm(LayoutParams.MATCH_PARENT, CARDS_HEIGHT, Gravity.BOTTOM,
                 MARGIN, 0, MARGIN, CARDS_BOTTOM));
         pageHome = homeBox;
@@ -300,11 +301,6 @@ public class HomeScreen extends FrameLayout {
                 l.onWeatherRefresh();
             }
         });
-        navZone.setListener(new NavZone.Listener() {
-            public void onOpenNav() {
-                l.onOpenNav();
-            }
-        });
         musicCard.setListener(new MusicCard.Listener() {
             public void onMusicPrev() {
                 l.onMusicPrev();
@@ -335,19 +331,17 @@ public class HomeScreen extends FrameLayout {
         return statusBar;
     }
 
-    /** v2.5.0：壁纸上半屏偏亮 → 两个主页的导航区大字切深色。 */
+    /** v2.5.0：壁纸上半屏偏亮 → 信息页的导航区大字切深色。 */
     public void setNavTextLight(boolean light) {
-        navZone.setTextLight(light);
         pageNav.setNavTextLight(light);
     }
 
     /**
-     * v2.4.4：设置页两个开关分别控制两个主页的导航/巡航信息区。
+     * v1.1.4：卡片页固定隐藏导航/巡航信息，本开关只控制信息页。
      * @see io.github.ybshayu.ns.data.Prefs#getNavInfoOn(int)
      */
     public void applyNavInfoSwitches() {
         if (prefs == null) return;
-        navZone.setUserEnabled(prefs.getNavInfoOn(0));       // 卡片主页
         pageNav.setNavInfoEnabled(prefs.getNavInfoOn(1));    // 信息页
     }
 
@@ -355,6 +349,11 @@ public class HomeScreen extends FrameLayout {
     public void refreshApps() {
         if (appCardRef != null) appCardRef.refresh();
         if (pageMinim != null) pageMinim.refreshApps();
+    }
+
+    /** v1.1.5：设置页改了常用地址名称后刷新极简导航卡快捷按钮（未创建则创建时自然读到新值）。 */
+    public void refreshCustomLabel() {
+        if (pageMinim != null) pageMinim.setCustomLabel(prefs.getCustomAddrName());
     }
 
     /** v1.1.1：设置页切换车辆模型后刷新极简页车模。 */
@@ -483,11 +482,9 @@ public class HomeScreen extends FrameLayout {
         /* v1.9.29：只刷新当前可见主页。原来三套主页的导航卡每秒全部更新，
          * 两张 NavCard/MinimNavCard 每次还重建车道/路况 View，是导航卡顿的主因。
          * v2.3.0：卡片主页改用与信息页同一个 NavZone。 */
-        if (pageIndex == 0) {
-            navZone.updateNav(hub);
-        } else if (pageIndex == 1) {
+        if (pageIndex == 1) {
             pageNav.updateNav(hub);
-        } else if (pageMinim != null) {
+        } else if (pageIndex == 2 && pageMinim != null) {
             pageMinim.updateNav(hub);
         }
     }
@@ -517,8 +514,8 @@ public class HomeScreen extends FrameLayout {
      * 翻页手势在 Activity 的 dispatchTouchEvent 里全屏监听，应用条横滑选 app
      * 会被它抢走翻页（用户实测"选 app 变翻页"）——让路判断见 {@link AppCard#canSwipeAppsAt}。
      */
-    public boolean canSwipeAppsAt(float rawX, int dir) {
-        return pageIndex == 0 && appCard.canSwipeAppsAt(rawX, dir);
+    public boolean canSwipeAppsAt(float rawX, float rawY, int dir) {
+        return pageIndex == 0 && appCard.canSwipeAppsAt(rawX, rawY, dir);
     }
 
     /** 页序：0 卡片式（导航区+三卡）/ 1 信息页式 / 2 极简模式。 */

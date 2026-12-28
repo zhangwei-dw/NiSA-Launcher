@@ -85,6 +85,20 @@ def main():
                 if asset.is_file() and asset.name != "changelog.txt":
                     apk.write(asset, "assets/" + str(asset.relative_to(assets)))
         apk.writestr("assets/changelog.txt", (project / "CHANGELOG.md").read_text())
+        # 本地私有 Key（local.properties 已被 .gitignore 忽略）：只注入本地构建的 APK，不写源码/assets 目录
+        amap_key = ""
+        local_props = project / "local.properties"
+        if local_props.is_file():
+            for line in local_props.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                if k.strip() == "amap.web.key":
+                    amap_key = v.strip()
+                    break
+        if amap_key:
+            apk.writestr("assets/local_amap_key.txt", amap_key)
     aligned = work / "aligned.apk"
     run([options.build_tools / "zipalign", "-f", "4", unsigned, aligned])
     key = project / "launcher/keystore/debug.keystore"

@@ -94,6 +94,9 @@ public final class IconPaths {
     /** 公司楼（极简导航卡快捷行用）。 */
     public static final String OFFICE = rrect(5f, 3.5f, 8f, 17f, 1.5f)
             + "M13 10h6v10.5H13M8 7.5h2M8 11h2M8 14.5h2M15.5 13.5h1M15.5 16.5h1";
+    /** 学士帽（v1.1.5：第三个快捷入口「学校」用）。 */
+    public static final String SCHOOL = "M2.5 9.5 12 5l9.5 4.5L12 14Z"
+            + "M6.5 11.8V16c0 1.6 2.5 2.8 5.5 2.8s5.5-1.2 5.5-2.8v-4.2M21.5 9.5V15";
     /** 导航纸飞机（极简导航卡快捷行用，与其它页导航语义同源）。 */
     public static final String NAVI = "M21 3L3.6 10.3l6.2 2.6L12.4 19Z M9.8 12.9 21 3";
 

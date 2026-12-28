@@ -35,9 +35,12 @@ public final class Prefs {
     public static final int WP_NIGHT = 2;
 
     private final SharedPreferences sp;
+    private final Context app;
+    private static volatile String sBundledLocalKey;
 
     public Prefs(Context c) {
         sp = c.getSharedPreferences(FILE, Context.MODE_PRIVATE);
+        app = c.getApplicationContext();
     }
 
     /* ---------- 高德控制目标包（v-custom） ---------- */
@@ -403,6 +406,114 @@ public final class Prefs {
 
     public void setCarModel(int model) {
         sp.edit().putInt(K_CAR_MODEL, model).apply();
+    }
+
+    /* ---------- v1.1.5：第三个导航快捷入口（自定义地址 / 学校） ---------- */
+    private static final String K_CUSTOM_ADDR_NAME = "customAddrName";
+    private static final String K_CUSTOM_ADDR_TEXT = "customAddrText";
+    private static final String K_CUSTOM_ADDR_LAT = "customAddrLat";
+    private static final String K_CUSTOM_ADDR_LON = "customAddrLon";
+    private static final String K_AMAP_WEB_KEY = "amapWebKey";
+    private static final String K_CUSTOM_ADDR_CITY = "customAddrCity";
+    private static final String K_TIPS_REPLAY_MODE = "tipsReplayMode";
+
+    /** 第三个快捷按钮的显示名，默认「学校」。 */
+    public String getCustomAddrName() {
+        String s = sp.getString(K_CUSTOM_ADDR_NAME, "");
+        return (s == null || s.trim().length() == 0) ? "学校" : s.trim();
+    }
+
+    public void setCustomAddrName(String name) {
+        sp.edit().putString(K_CUSTOM_ADDR_NAME, name == null ? "" : name.trim()).apply();
+    }
+
+    /** 地址文字（地理编码的输入，也作为 10007 的 EXTRA_DNAME 兜底）。 */
+    public String getCustomAddrText() {
+        return sp.getString(K_CUSTOM_ADDR_TEXT, "");
+    }
+
+    public void setCustomAddrText(String text) {
+        sp.edit().putString(K_CUSTOM_ADDR_TEXT, text == null ? "" : text.trim()).apply();
+    }
+
+    public double getCustomAddrLat() {
+        return getDouble(K_CUSTOM_ADDR_LAT);
+    }
+
+    public double getCustomAddrLon() {
+        return getDouble(K_CUSTOM_ADDR_LON);
+    }
+
+    public void setCustomAddrGeo(double lat, double lon) {
+        sp.edit().putLong(K_CUSTOM_ADDR_LAT, Double.doubleToRawLongBits(lat))
+                .putLong(K_CUSTOM_ADDR_LON, Double.doubleToRawLongBits(lon)).apply();
+    }
+
+    /** 坐标按 double 位存成 long，避免 float 只有 6~7 位有效数字把 114.06 存成 114.059998。 */
+    private double getDouble(String key) {
+        Object v = sp.getAll().get(key);
+        if (v instanceof Long) return Double.longBitsToDouble((Long) v);
+        if (v instanceof Float) return (Float) v;   // 兼容 v1.1.5 早期 float 存档
+        return 0;
+    }
+
+    /** 是否有可用坐标（中国境内经纬度范围粗校验，0 视为未设置）。 */
+    public boolean hasCustomAddrGeo() {
+        double lat = getCustomAddrLat();
+        double lon = getCustomAddrLon();
+        return lat > 3.0 && lat < 54.0 && lon > 72.0 && lon < 136.0;
+    }
+
+    /** 高德 Web 服务 Key（地理编码用，仅保存地址时联网）。 */
+    /**
+     * 高德 Web 服务 Key：优先用用户在设置里保存的值；未保存时读本地打包注入的
+     * assets/local_amap_key.txt（由 local.properties 生成，不入库，源码不含明文 Key）。
+     */
+    public String getAmapWebKey() {
+        String k = sp.getString(K_AMAP_WEB_KEY, "");
+        return (k != null && k.trim().length() > 0) ? k.trim() : getLocalBundledKey();
+    }
+
+    public String getLocalBundledKey() {
+        String cached = sBundledLocalKey;
+        if (cached != null) return cached;
+        String val = "";
+        try {
+            java.io.InputStream in = app.getAssets().open("local_amap_key.txt");
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[256];
+            int n;
+            while ((n = in.read(buf)) > 0 && bos.size() < 256) bos.write(buf, 0, n);
+            try { in.close(); } catch (Throwable ignored) {}
+            val = bos.toString("UTF-8").trim();
+        } catch (Throwable ignored) {
+            val = "";
+        }
+        sBundledLocalKey = val;
+        return val;
+    }
+
+    public void setAmapWebKey(String key) {
+        sp.edit().putString(K_AMAP_WEB_KEY, key == null ? "" : key.trim()).apply();
+    }
+
+    /** 输入提示搜索城市（默认深圳，可留空搜全国）。 */
+    public String getCustomAddrCity() {
+        String c = sp.getString(K_CUSTOM_ADDR_CITY, "深圳");
+        return c == null ? "" : c.trim();
+    }
+
+    public void setCustomAddrCity(String city) {
+        sp.edit().putString(K_CUSTOM_ADDR_CITY, city == null ? "" : city.trim()).apply();
+    }
+
+    /** 常用地址离线重放模式：true 时只读内置/本机缓存的 inputtips 结果，不联网。 */
+    public boolean getTipsReplayMode() {
+        return sp.getBoolean(K_TIPS_REPLAY_MODE, false);
+    }
+
+    public void setTipsReplayMode(boolean on) {
+        sp.edit().putBoolean(K_TIPS_REPLAY_MODE, on).apply();
     }
 
     /* ---------- 天气（高德官网接口，见 WeatherProvider） ---------- */

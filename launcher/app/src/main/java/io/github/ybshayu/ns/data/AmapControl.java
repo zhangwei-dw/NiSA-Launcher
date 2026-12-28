@@ -60,6 +60,33 @@ public final class AmapControl {
     }
 
     /**
+     * v1.1.5：第三个快捷入口（自定义地址 / 学校）直接发起导航。
+     *
+     * <p>协议 KEY_TYPE 10007（标准广播协议：设置终点并开始导航）。字段含义已在高德
+     * 9.1.87 APK 的协议表里核对：
+     * <ul>
+     *   <li>{@code EXTRA_DLAT} / {@code EXTRA_DLON}：终点经纬度，double（GCJ-02，与高德一致）</li>
+     *   <li>{@code EXTRA_DNAME}：终点名称（显示在高德目的地栏）</li>
+     *   <li>{@code EXTRA_DEV}：偏转标志，0 = 不偏转（坐标已是高德系）</li>
+     *   <li>{@code EXTRA_M}：路线策略，-1 = 使用高德当前设置</li>
+     * </ul>
+     * 起点不传（EXTRA_SLAT/SLON 缺省 0），高德按当前车位规划。
+     */
+    public static void startCustomNavigation(Context c, String name, double lat, double lon) {
+        if (c == null) return;
+        Intent i = request(c, 10007).setClassName(targetPkg(c), RECEIVER);
+        i.putExtra("EXTRA_DLAT", lat);
+        i.putExtra("EXTRA_DLON", lon);
+        i.putExtra("EXTRA_DNAME", name == null ? "" : name);
+        i.putExtra("EXTRA_DEV", 0);
+        i.putExtra("EXTRA_M", -1);
+        try {
+            c.sendBroadcast(i);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
      * v1.9.30：单独把高德压回后台。
      *
      * <p>10040 会启动高德的导航 Activity；实车验证时立即发的 10031 往往在 Activity

@@ -59,6 +59,8 @@ public class MinimHome extends FrameLayout {
         void onOpenNav();
         void onGoHome();
         void onGoCompany();
+        /** v1.1.5：第三个快捷入口（自定义地址 / 学校）。 */
+        void onGoCustom();
         void onOpenApp(AppRepo.Entry e);
         void onMusicToggle();
         void onMusicPrev();
@@ -166,6 +168,10 @@ public class MinimHome extends FrameLayout {
 
             public void onGoCompany() {
                 if (listener != null) listener.onGoCompany();
+            }
+
+            public void onGoCustom() {
+                if (listener != null) listener.onGoCustom();
             }
 
             public void onExitNav() {
@@ -696,6 +702,11 @@ public class MinimHome extends FrameLayout {
     }
 
     /* ---------- 数据分发 ---------- */
+
+    /** v1.1.5：设置页修改常用地址名称后刷新极简导航卡快捷按钮。 */
+    public void setCustomLabel(String label) {
+        if (navCard != null) navCard.setCustomLabel(label);
+    }
 
     public void setListener(Listener l) {
         listener = l;

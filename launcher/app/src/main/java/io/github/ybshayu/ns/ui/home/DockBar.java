@@ -12,6 +12,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import io.github.ybshayu.ns.data.Prefs;
 import io.github.ybshayu.ns.ui.IconPaths;
 import io.github.ybshayu.ns.ui.IconView;
 import io.github.ybshayu.ns.ui.Palette;
@@ -35,6 +36,8 @@ public class DockBar extends FrameLayout {
         void onNext();
         void onGoHome();
         void onGoCompany();
+        /** v1.1.5：第三个快捷入口（自定义地址 / 学校）。 */
+        void onGoCustom();
         void onSeek(float ratio);
     }
 
@@ -47,6 +50,8 @@ public class DockBar extends FrameLayout {
     private final FrameLayout progressTrack;
     private final View musicGroup;
     private final TextView musicHint;
+    /** v1.1.5：第三个快捷按钮文字（名称可在设置里改，默认「学校」）。 */
+    private TextView customLabel;
 
     private Listener listener;
     private boolean playing;
@@ -150,6 +155,13 @@ public class DockBar extends FrameLayout {
                 if (listener != null) listener.onGoCompany();
             }
         }), Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 10, 0, 0, 0));
+        /* v1.1.5：第三个快捷入口「学校」——名称可在设置里改成任意常用地址。 */
+        customLabel = Ui.text(c, new Prefs(c).getCustomAddrName(), 14, Palette.TX, false);
+        row.addView(pill(c, IconPaths.SCHOOL, customLabel, new OnClickListener() {
+            public void onClick(View v) {
+                if (listener != null) listener.onGoCustom();
+            }
+        }), Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 10, 0, 0, 0));
 
         /* ---- 顶部进度线 ---- */
         progressTrack = Ui.frame(c);
@@ -173,15 +185,26 @@ public class DockBar extends FrameLayout {
     private float lastX;
 
     private View pill(Context c, String icon, String label, OnClickListener l) {
+        return pill(c, icon, Ui.text(c, label, 14, Palette.TX, false), l);
+    }
+
+    /** v1.1.5：文字由调用方持有，名称变更时可直接 setText，不必重建 Dock。 */
+    private View pill(Context c, String icon, TextView t, OnClickListener l) {
         LinearLayout box = Ui.row(c);
         box.setGravity(Gravity.CENTER_VERTICAL);
         box.setBackground(Ui.glass(12f, 0x14FFFFFF, 0x12FFFFFF));
         box.setPadding(15, 9, 15, 9);
         box.setOnClickListener(l);
         box.addView(Ui.icon(c, icon, 16, Palette.TX), Ui.lp(16, 16));
-        TextView t = Ui.text(c, label, 14, Palette.TX, false);
         box.addView(t, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 7, 0, 0, 0));
         return box;
+    }
+
+    /** v1.1.5：设置页改了常用地址名称后刷新第三个按钮文字。 */
+    public void setCustomLabel(String label) {
+        if (customLabel == null) return;
+        String s = (label == null || label.trim().length() == 0) ? "学校" : label.trim();
+        if (!s.equals(customLabel.getText().toString())) customLabel.setText(s);
     }
 
     public void setListener(Listener l) {
