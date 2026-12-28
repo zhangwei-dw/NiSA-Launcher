@@ -104,9 +104,11 @@ public class HomeScreen extends FrameLayout {
     /* ---- 三页 ---- */
     private final View pageHome;        // 页 0：信息页式导航区 + 三张卡
     private final NavPanels pageNav;    // 页 1：信息页式
-    private final MinimHome pageMinim;  // 页 2：极简模式
+    /* P1-8：极简页（MinimHome 三卡 + 应用网格）改为首次切到页 2 时才构造，降低冷启动开销。 */
+    private MinimHome pageMinim;
     /** 极简页专用浅色壁纸（只在页 2 可见，见 {@link MinimPaperView}）。 */
     private final MinimPaperView minimPaper;
+    private final AppRepo repoRef;
     private boolean dynamicWallpaper;
 
     public void setDynamicWallpaper(boolean dynamic) {
@@ -115,7 +117,7 @@ public class HomeScreen extends FrameLayout {
         minimPaper.setAlpha(0.14f);
     }
 
-    public void refreshHomeLock() { pageMinim.refreshHomeLock(); }
+    public void refreshHomeLock() { if (pageMinim != null) pageMinim.refreshHomeLock(); }
 
     /** v2.9.8：壁纸/昼夜变化后刷新极简页毛玻璃卡面。 */
     public void refreshMinimGlass() {
@@ -123,10 +125,79 @@ public class HomeScreen extends FrameLayout {
     }
 
     public boolean isMinimBrandLongPressed() {
-        return pageIndex == 2 && pageMinim.isBrandLongPressed();
+        return pageIndex == 2 && pageMinim != null && pageMinim.isBrandLongPressed();
     }
     /** 0 = 卡片式，1 = 信息页式，2 = 极简模式。 */
     private int pageIndex;
+
+    /** P1-8：惰性创建极简页并挂到本容器最上层（与原 addView 顺序一致：pageHome → pageNav → pageMinim）。 */
+    private void ensureMinim() {
+        if (pageMinim != null) return;
+        pageMinim = new MinimHome(getContext(), repoRef, prefs);
+        addView(pageMinim, Ui.flpm(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT,
+                Gravity.TOP, 16, 16, 16, 16));
+        pageMinim.setVisibility(INVISIBLE);
+        if (listener != null) wireMinimListener();
+        if (pageIndex == 2) {
+            pageMinim.onShown();
+            pageMinim.invalidateGlass();
+        }
+    }
+
+    /** 极简页监听转发（原 setListener 内的匿名块，抽出来供惰性创建后复用）。 */
+    private void wireMinimListener() {
+        final Listener l = listener;
+        pageMinim.setListener(new MinimHome.Listener() {
+            public void onOpenNav() {
+                l.onOpenNav();
+            }
+
+            public void onGoHome() {
+                l.onGoHome();
+            }
+
+            public void onGoCompany() {
+                l.onGoCompany();
+            }
+
+            public void onOpenApp(AppRepo.Entry e) {
+                l.onOpenApp(e.pkg, e.label);
+            }
+
+            public void onMusicToggle() {
+                l.onMusicToggle();
+            }
+
+            public void onMusicPrev() {
+                l.onMusicPrev();
+            }
+
+            public void onMusicNext() {
+                l.onMusicNext();
+            }
+
+            public void onMusicSource(int src) {
+                l.onMusicSource(src);
+            }
+
+            public void onWeatherRefresh() {
+                l.onWeatherRefresh();
+            }
+
+            public void onExitNav() {
+                l.onExitNav();
+            }
+
+            /** 极简卡里的品牌点击：同样走昼夜切换。 */
+            public void onBrandClick() {
+                l.onToggleDayNight();
+            }
+
+            public void onHomeLockChanged(boolean locked) {
+                l.onHomeLockChanged(locked);
+            }
+        });
+    }
 
     public HomeScreen(Context c, AppRepo repo, Prefs prefs) {
         this(c, repo, prefs, new StatusBar(c));
@@ -137,6 +208,7 @@ public class HomeScreen extends FrameLayout {
         super(c);
         statusBar = bar;
         this.prefs = prefs;
+        this.repoRef = repo;
 
         /* ---- 极简页专用浅色壁纸：垫在最底层（顶栏之下）----
          * 全局壁纸昼间默认是暗调「日落」，白卡压上去对比生硬；极简页按原型
@@ -174,19 +246,14 @@ public class HomeScreen extends FrameLayout {
         /* ---- 页 1：信息页 ---- */
         pageNav = new NavPanels(c);
 
-        /* ---- 页 2：极简模式（v1.9.0，三卡横排） ---- */
-        pageMinim = new MinimHome(c, repo, prefs);
+        /* ---- 页 2：极简模式（v1.9.0，三卡横排） ----
+         * P1-8：不在构造期创建，首次切到页 2 时由 ensureMinim() 惰性构造。 */
 
         addView(pageHome, Ui.flpm(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT,
                 Gravity.TOP, 0, 0, 0, 0));
         addView(pageNav, Ui.flpm(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT,
                 Gravity.TOP, 0, 0, 0, 0));
-        /* v2.2.1：极简页回退到 v2.1.9 的满屏布局（四周 16px）。
-         * 这一页不挂顶栏（见 HomeActivity.updateTopbarTheme），三张竖卡不再为顶栏让位。 */
-        addView(pageMinim, Ui.flpm(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT,
-                Gravity.TOP, 16, 16, 16, 16));
         pageNav.setVisibility(INVISIBLE);
-        pageMinim.setVisibility(INVISIBLE);
         pageIndex = 0;
         statusBar.setClockVisible(true);
 
@@ -206,45 +273,7 @@ public class HomeScreen extends FrameLayout {
             public void onGoCompany() { l.onGoCompany(); }
             public void onMusicToggle() { l.onMusicToggle(); }
         });
-        pageMinim.setListener(new MinimHome.Listener() {
-            public void onOpenNav() {
-                l.onOpenNav();
-            }
-            public void onGoHome() {
-                l.onGoHome();
-            }
-            public void onGoCompany() {
-                l.onGoCompany();
-            }
-            public void onOpenApp(AppRepo.Entry e) {
-                l.onOpenApp(e.pkg, e.label);
-            }
-            public void onMusicToggle() {
-                l.onMusicToggle();
-            }
-            public void onMusicPrev() {
-                l.onMusicPrev();
-            }
-            public void onMusicNext() {
-                l.onMusicNext();
-            }
-            public void onMusicSource(int src) {
-                l.onMusicSource(src);
-            }
-            public void onWeatherRefresh() {
-                l.onWeatherRefresh();
-            }
-            public void onExitNav() {
-                l.onExitNav();
-            }
-            /** 极简卡里的品牌点击：同样走昼夜切换。 */
-            public void onBrandClick() {
-                l.onToggleDayNight();
-            }
-            public void onHomeLockChanged(boolean locked) {
-                l.onHomeLockChanged(locked);
-            }
-        });
+        if (pageMinim != null) wireMinimListener();
         statusBar.setListener(new StatusBar.Listener() {
             public void onHome() { l.onOpenHome(); }
             public void onApps() { l.onOpenApps(); }
@@ -325,7 +354,7 @@ public class HomeScreen extends FrameLayout {
     /** 常用应用改了之后重排首页应用卡（卡片主页 + 极简主页都要）。 */
     public void refreshApps() {
         if (appCardRef != null) appCardRef.refresh();
-        pageMinim.refreshApps();
+        if (pageMinim != null) pageMinim.refreshApps();
     }
 
     /** v1.1.1：设置页切换车辆模型后刷新极简页车模。 */
@@ -335,6 +364,7 @@ public class HomeScreen extends FrameLayout {
 
     /** 昼夜切换后重刷极简页（MinimSkin 色值在构造期读取，需要重建）。 */
     public void refreshMinimTheme() {
+        if (pageMinim == null) return;   // 尚未创建：创建时会直接用最新 MinimSkin 色值
         pageMinim.rebuild();
         if (pageIndex == 2) pageMinim.onShown();
         minimPaper.invalidate();
@@ -378,7 +408,7 @@ public class HomeScreen extends FrameLayout {
         statusBar.setClock(hhmm, dateOnly + " " + week);
         /* v1.9.29：只更新当前可见页，隐藏页在切页时由 onPageChanged 的 refresh 补齐。 */
         if (pageIndex == 1) pageNav.setClock(hhmm, week, dateOnly);
-        else if (pageIndex == 2) pageMinim.updateClock(hhmm, dateOnly, week);
+        else if (pageIndex == 2 && pageMinim != null) pageMinim.updateClock(hhmm, dateOnly, week);
     }
 
     /**
@@ -423,7 +453,7 @@ public class HomeScreen extends FrameLayout {
         /* v2.1.0：信息主页左上角的大时钟块换成天气（顶栏时间/日期保持原样）。 */
         pageNav.setWeather(hub.weather);
         if (pageIndex == 0) travelCard.update(hub);
-        else if (pageIndex == 2) pageMinim.updateWeather(hub);
+        else if (pageIndex == 2 && pageMinim != null) pageMinim.updateWeather(hub);
     }
 
     /** 极简音乐卡（Activity 的 refresh 每秒驱动，与 Dock 同源数据）。 */
@@ -432,7 +462,7 @@ public class HomeScreen extends FrameLayout {
         if (pageIndex == 0) {
             musicCard.update(hub);
             applyMusicWidth(musicActive(hub));
-        } else if (pageIndex == 2) {
+        } else if (pageIndex == 2 && pageMinim != null) {
             pageMinim.updateMusic(hub);
         }
     }
@@ -457,7 +487,7 @@ public class HomeScreen extends FrameLayout {
             navZone.updateNav(hub);
         } else if (pageIndex == 1) {
             pageNav.updateNav(hub);
-        } else {
+        } else if (pageMinim != null) {
             pageMinim.updateNav(hub);
         }
     }
@@ -479,7 +509,7 @@ public class HomeScreen extends FrameLayout {
      * （2026-10-16 在测试机上实测到，测试时误把音乐卡和天气卡换了位置）。
      */
     public boolean isPickingUpCard() {
-        return pageIndex == 2 && pageMinim.isPickingUp();
+        return pageIndex == 2 && pageMinim != null && pageMinim.isPickingUp();
     }
 
     /**
@@ -499,6 +529,8 @@ public class HomeScreen extends FrameLayout {
     /** 切到指定页（0..2）。v1.9.29 起为**即时切换**，不再做交叉淡入淡出。 */
     public void setPage(int index, boolean animate) {
         if (index < 0 || index > 2) index = 0;
+        /* P1-8：切到极简页才惰性构造（首次进入会有一次构造成本，之后复用）。 */
+        if (index == 2) ensureMinim();
         boolean changed = index != pageIndex
                 || pageAt(index).getVisibility() != VISIBLE;
 
@@ -512,6 +544,7 @@ public class HomeScreen extends FrameLayout {
          * 不会再在动画开始的那一帧才做全量 measure/layout。 */
         for (int i = 0; i < 3; i++) {
             View v = pageAt(i);
+            if (v == null) continue;
             v.animate().cancel();
             v.setAlpha(1f);
             v.setVisibility(i == index ? VISIBLE : INVISIBLE);

@@ -483,20 +483,25 @@ public class MinimHome extends FrameLayout {
 
         GripPill(Context c) {
             super(c);
-            setLayerType(LAYER_TYPE_SOFTWARE, null);
+            /* P2：去掉了 setLayerType(LAYER_TYPE_SOFTWARE, null)。
+             * 原先为了 setShadowLayer 强制 CPU 离屏栅格化并分配软件位图，每帧多一次离屏绘制；
+             * 现在投影用硬件加速的圆角矩形近似，不再需要软件层。 */
         }
 
         @Override
         protected void onDraw(Canvas cv) {
             float pad = 10f;
             float w = getWidth() - pad * 2, h = getHeight() - pad * 2, r = w / 2f;
-            p.setColor(MinimSkin.pill());
-            if (MinimSkin.night()) {
-                p.clearShadowLayer();
-            } else {
-                /* 原型 --pillSh: 0 0 8px rgba(43,52,66,.25) */
-                p.setShadowLayer(8f, 0, 0, 0x402B3442);
+            if (!MinimSkin.night()) {
+                /* 昼间：用两层半透明圆角矩形近似原 8px 柔影（硬件加速，零离屏层）。 */
+                p.setColor(0x142B3442);
+                rect.set(pad - 2f, pad - 1f, pad + w + 2f, pad + h + 3f);
+                cv.drawRoundRect(rect, r + 2f, r + 2f, p);
+                p.setColor(0x1C2B3442);
+                rect.set(pad - 1f, pad, pad + w + 1f, pad + h + 1f);
+                cv.drawRoundRect(rect, r + 1f, r + 1f, p);
             }
+            p.setColor(MinimSkin.pill());
             rect.set(pad, pad, pad + w, pad + h);
             cv.drawRoundRect(rect, r, r, p);
         }

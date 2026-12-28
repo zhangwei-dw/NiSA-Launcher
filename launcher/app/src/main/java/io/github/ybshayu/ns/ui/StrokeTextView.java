@@ -68,6 +68,24 @@ public class StrokeTextView extends TextView {
         int save = canvas.save();
         canvas.translate(getCompoundPaddingLeft(), getExtendedPaddingTop());
 
+        if (android.os.Build.VERSION.SDK_INT >= 21) {
+            /* P1-10：API 21+ 的硬件加速画布支持 Paint.Style.STROKE 文字。
+             * 一遍描边 + 一遍正文（2 遍）替代 8 方向偏移（9 遍），Android 9 车机上
+             * 三处 StrokeTextView 每帧从 27 遍降到 6 遍。 */
+            if (strokeWidth > 0f) {
+                tp.setStyle(android.graphics.Paint.Style.STROKE);
+                tp.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+                tp.setStrokeWidth(strokeWidth * 2f);
+                tp.setColor(strokeColor);
+                layout.draw(canvas);
+                tp.setStyle(android.graphics.Paint.Style.FILL);
+            }
+            tp.setColor(fillColor);
+            layout.draw(canvas);
+            canvas.restoreToCount(save);
+            return;
+        }
+
         /* 第一遍：8 方向偏移画描边色（纯填充，兼容所有 API/硬件加速）。 */
         if (strokeWidth > 0f) {
             tp.setColor(strokeColor);

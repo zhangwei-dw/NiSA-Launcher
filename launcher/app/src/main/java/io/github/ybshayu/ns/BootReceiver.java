@@ -19,6 +19,8 @@ import io.github.ybshayu.ns.diag.FlightLog;
 public class BootReceiver extends BroadcastReceiver {
 
     private static final String TAG = "BootReceiver";
+    private static final String ACTION_QUICKBOOT = "android.intent.action.QUICKBOOT_POWERON";
+    private static final String ACTION_HTC_QUICKBOOT = "com.htc.intent.action.QUICKBOOT_POWERON";
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -26,46 +28,51 @@ public class BootReceiver extends BroadcastReceiver {
 
         String action = intent.getAction();
         Log.i(TAG, "Received: " + action);
+        boolean boot = Intent.ACTION_BOOT_COMPLETED.equals(action)
+                || ACTION_QUICKBOOT.equals(action) || ACTION_HTC_QUICKBOOT.equals(action);
+        if (!boot) return;
 
-        if (Intent.ACTION_BOOT_COMPLETED.equals(action)) {
-            // v3.3.2: in the flight log too - the car has no adb, and without
-            // this there was no way to tell whether the launcher was restarted.
-            try {
-                FlightLog.get(context).logSync("BOOT", "开机自启 BOOT_COMPLETED");
-            } catch (Throwable ignored) {
-            }
-            /* v2.9.13：记录当前默认桌面解析结果，方便确认系统 HOME 偏好是否保留 */
-            try {
-                Intent hi = new Intent(Intent.ACTION_MAIN);
-                hi.addCategory(Intent.CATEGORY_HOME);
-                android.content.pm.ResolveInfo ri = context.getPackageManager()
-                        .resolveActivity(hi, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
-                String cur = ri == null ? "null"
-                        : ri.activityInfo.packageName + "/" + ri.activityInfo.name;
-                FlightLog.get(context).logSync("BOOT", "默认桌面解析=" + cur
-                        + "（本应用=" + context.getPackageName() + "）");
-            } catch (Throwable ignored) {
-            }
-            /* v2.9.13：先把保活前台服务拉起来（进程优先级抬升、日志可用），
-             * 即使下面 startActivity 被系统开机窗口拦了，服务也能先撑住进程。 */
-            try {
-                context.startService(new Intent(context,
-                        io.github.ybshayu.ns.data.KeepAliveService.class));
-            } catch (Throwable ignored) {
-            }
-            // The launcher will be auto-started by the system as HOME.
-            // This is just a log point; if for some reason it doesn't start,
-            // we can explicitly launch it here.
-            try {
-                Intent homeIntent = new Intent(context, HomeActivity.class);
-                homeIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                /* v2.1.0：标记来自开机，HomeActivity 会在 8/20/35 秒后再把桌面拉到前台，
-                 * 对付车机自己的高德开机自启动（实车 2026-10-20 反馈）。 */
-                homeIntent.putExtra("fromBoot", true);
-                context.startActivity(homeIntent);
-            } catch (Exception e) {
-                Log.w(TAG, "Failed to start launcher: " + e.getMessage());
-            }
+        /* 开机抢前台优先级：
+         * 1) 最先拉起桌面——车机自带桌面开机优先级更高，先把 NiSA 任务栈拿到前台；
+         * 2) 再拉保活前台服务（抬进程 adj，防开机内存紧张期被 LMK 回收）；
+         * 3) 日志与默认桌面解析放最后异步写，不占抢前台的黄金时间。
+         * 之后 HomeActivity 的开机窗口复位（定时 + 失焦即回抢）会把车机桌面的覆盖顶回来。 */
+        try {
+            Intent homeIntent = new Intent(context, HomeActivity.class);
+            homeIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            homeIntent.putExtra("fromBoot", true);
+            context.startActivity(homeIntent);
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to start launcher: " + e.getMessage());
+        }
+        try {
+            context.startService(new Intent(context,
+                    io.github.ybshayu.ns.data.KeepAliveService.class));
+        } catch (Throwable ignored) {
+        }
+        // v3.3.2: in the flight log too - the car has no adb.
+        // P1-12：开机广播在主线程，改异步落盘避免主线程同步 I/O。
+        try {
+            FlightLog fl = FlightLog.get(context);
+            fl.log("BOOT", "开机自启 " + action);
+            fl.flushAsync();
+        } catch (Throwable ignored) {
+        }
+        /* v2.9.13：记录当前默认桌面解析结果，方便确认系统 HOME 偏好是否保留 */
+        try {
+            Intent hi = new Intent(Intent.ACTION_MAIN);
+            hi.addCategory(Intent.CATEGORY_HOME);
+            android.content.pm.ResolveInfo ri = context.getPackageManager()
+                    .resolveActivity(hi, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+            String cur = ri == null ? "null"
+                    : ri.activityInfo.packageName + "/" + ri.activityInfo.name;
+            FlightLog fl = FlightLog.get(context);
+            fl.log("BOOT", "默认桌面解析=" + cur
+                    + "（本应用=" + context.getPackageName() + "）");
+            fl.flushAsync();
+        } catch (Throwable ignored) {
         }
     }
 }

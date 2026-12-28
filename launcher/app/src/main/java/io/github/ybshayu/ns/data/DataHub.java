@@ -36,6 +36,12 @@ public final class DataHub {
 
     private final Context ctx;
     private final Handler main = new Handler(Looper.getMainLooper());
+    /* P0-3：高德广播解析专用后台线程（仅做解析，状态更新仍 post 回主线程）。 */
+    private android.os.HandlerThread rxThread;
+    private Handler rxHandler;
+    /* P0-5：车况/诊断/设置三个 Binder 轮询共用一个后台线程（主线程不再做同步 Binder 调用）。 */
+    private android.os.HandlerThread pollThread;
+    private Handler pollHandler;
 
     // ---------------------------------------------------------------- data
 
@@ -498,6 +504,16 @@ public final class DataHub {
 
         naviReceiver = new ANaviReceiver(this);
         a2dpReceiver = new A2dpMusicReceiver(this);
+        /* P0-3：解析放后台线程（主线程只触发 Bundle 解包并收快照）。 */
+        try {
+            rxThread = new android.os.HandlerThread("nisa-nav-rx");
+            rxThread.start();
+            rxHandler = new Handler(rxThread.getLooper());
+            naviReceiver = new ANaviReceiver(this, rxHandler, main);
+        } catch (Throwable ignored) {
+            rxThread = null;
+            rxHandler = null;
+        }
         IntentFilter filter = new IntentFilter();
         filter.addAction(ANaviReceiver.ACTION);
         try {
@@ -514,16 +530,16 @@ public final class DataHub {
             fl().log("BTM", "音乐广播注册失败 " + failure);
         }
 
-        vehicleProvider = new VehicleProvider(this, main);
+        vehicleProvider = new VehicleProvider(this, main, pollHandler());
         vehicleProvider.start();
         connectivity = new ConnectivityProvider(this, main);
         // v3.7.0: re-arm 计划任务 alarms on every start (boot path included)
         connectivity.start();
         airProvider = new AirProvider(this, main);
         airProvider.start();
-        diagnoseProvider = new DiagnoseProvider(this, main);
+        diagnoseProvider = new DiagnoseProvider(this, main, pollHandler());
         diagnoseProvider.start();
-        settingsProvider = new SettingsProvider(this, main);
+        settingsProvider = new SettingsProvider(this, main, pollHandler());
         settingsProvider.start();
         // 天气：高德官网接口，无 key；有网才取，取不到就整段隐藏
         weatherProvider = new WeatherProvider(this, main);
@@ -535,6 +551,16 @@ public final class DataHub {
         /* v2.1.5：服务层看门狗（首次巡检在 30 秒后，给各 provider 自己连接的时间） */
         main.removeCallbacks(healthTick);
         main.postDelayed(healthTick, HEALTH_MS);
+    }
+
+    /** P0-5：懒创建共享轮询线程（车况/诊断/设置三个 Provider 共用一个后台串行 Handler）。 */
+    private synchronized Handler pollHandler() {
+        if (pollHandler == null) {
+            pollThread = new android.os.HandlerThread("nisa-poll");
+            pollThread.start();
+            pollHandler = new Handler(pollThread.getLooper());
+        }
+        return pollHandler;
     }
 
     private final Runnable keyTypeDump = new Runnable() {
@@ -1669,6 +1695,24 @@ public final class DataHub {
             ctx.unregisterReceiver(a2dpReceiver);
         } catch (Throwable ignored) {
         }
+        /* P0-3：回收解析线程。 */
+        if (rxThread != null) {
+            try {
+                rxThread.quit();
+            } catch (Throwable ignored) {
+            }
+            rxThread = null;
+            rxHandler = null;
+        }
+        /* P0-5：回收轮询线程。 */
+        if (pollThread != null) {
+            try {
+                pollThread.quit();
+            } catch (Throwable ignored) {
+            }
+            pollThread = null;
+            pollHandler = null;
+        }
         if (vehicleProvider != null) vehicleProvider.stop();
         if (connectivity != null) connectivity.stop();
         if (airProvider != null) airProvider.stop();
@@ -1758,57 +1802,30 @@ public final class DataHub {
      * </ol>
      */
     public void notePatchedFrame(Intent intent) {
-        String json = null;
-        try {
-            json = intent.getStringExtra("lightsData");
-        } catch (Throwable ignored) {
-        }
-        int declared = ANaviReceiver.intExtra(intent, "lightsCount", -1);
-        boolean clear = false;
-        try {
-            clear = intent.getBooleanExtra("clearLights", false)
-                    || intent.getBooleanExtra("EXTRA_CLEAR_LIGHTS", false);
-        } catch (Throwable ignored) {
-        }
+        notePatchedFrame(parsePatchedFrame(intent));
+    }
 
-        boolean patched = isPatchedFrame(intent);
-        int parsed = -1;
-        String detail = null;
+    /** P0-3：消费后台线程已解析好的补丁帧快照（主线程调用，不再重复解析 JSON）。 */
+    public void notePatchedFrame(PatchedFrame f) {
+        String json = f.json;
+        int declared = f.declared;
+        boolean clear = f.clear;
+        boolean patched = f.patched;
+        int parsed = f.parseFailed ? -1 : f.arrayCount;
+        String detail = f.detail;
         int comparedStatus = -99;
         int comparedDirection = guide.hasRoute()
                 ? TrafficSignal.navigationDirection(guide.newIcon >= 0 ? guide.newIcon : guide.icon)
                 : TrafficSignal.UNKNOWN;
-
-        if (json != null) {
-            /* 只解析到「几盏灯、各自什么状态」，不做 UI 改造。
-             * 解析结果拼成一行紧凑文本，实车日志里一眼能读完。 */
-            try {
-                org.json.JSONArray arr = new org.json.JSONArray(json);
-                parsed = arr.length();
-                StringBuilder sb = new StringBuilder();
-                for (int i = 0; i < parsed && i < 6; i++) {
-                    org.json.JSONObject o = arr.optJSONObject(i);
-                    if (o == null) continue;
-                    if (o.optInt("dir", -1) == comparedDirection) {
-                        comparedStatus = normalizePatchStatus(o.optInt("status", -99));
-                    }
-                    if (sb.length() > 0) sb.append(' ');
-                    sb.append('#').append(i)
-                            .append(" st=").append(o.optInt("status", -99))
-                            .append(" cd=").append(o.optInt("countdown", -1))
-                            .append(" dir=").append(o.optInt("dir", -1))
-                            .append(" wait=").append(o.optInt("waitNum", -1))
-                            .append(" show=").append(o.optInt("showType", -1));
+        if (!f.parseFailed && f.rawDir != null) {
+            for (int i = 0; i < f.rawDir.length; i++) {
+                if (f.rawDir[i] == comparedDirection && f.rawStatus != null
+                        && i < f.rawStatus.length) {
+                    comparedStatus = normalizePatchStatus(f.rawStatus[i]);
                 }
-                detail = sb.toString();
-            } catch (Throwable t) {
-                /* 解析失败必须把原文留下：补丁作者的 JSON 可能不是严格合法
-                 * （比如 status 拼了空值），这类问题只有看原文才能定位。 */
-                detail = "解析失败(" + t.getClass().getSimpleName() + ") 原文="
-                        + (json.length() > 300 ? json.substring(0, 300) + ".." : json);
             }
         }
-        if (!patched) comparedStatus = ANaviReceiver.intExtra(intent, "trafficLightStatus", -99);
+        if (!patched) comparedStatus = f.standardStatus;
 
         synchronized (tl) {
             if (patched) {
@@ -1988,69 +2005,134 @@ public final class DataHub {
     }
 
     /**
+     * P0-3：60073 补丁帧 lightsData 的单次解析快照。
+     * 后台线程调用 {@link #parsePatchedFrame(Intent)} 生成，主线程只消费结果：
+     * 原来 updatePatchedTrafficLight 与 notePatchedFrame 对同一 JSON 各解析一遍，
+     * 现在合并为一次并移出主线程。
+     */
+    public static final class PatchedFrame {
+        public String json;
+        public int declared;
+        public boolean clear;
+        public boolean patched;
+        public int arrayCount = -1;
+        public boolean parseFailed;
+        public String parseError;
+        public String detail;
+        public TrafficSignal[] signals = TrafficSignal.EMPTY;
+        public int waitRound;
+        public int[] rawStatus;
+        public int[] rawDir;
+        public int standardStatus = -99;
+    }
+
+    /** P0-3：只解析一次 lightsData（后台线程调用；纯函数，不读写 DataHub 状态）。 */
+    public static PatchedFrame parsePatchedFrame(Intent intent) {
+        PatchedFrame f = new PatchedFrame();
+        if (intent == null) return f;
+        try {
+            f.json = intent.getStringExtra("lightsData");
+        } catch (Throwable ignored) {
+        }
+        try {
+            f.declared = ANaviReceiver.intExtra(intent, "lightsCount", -1);
+        } catch (Throwable ignored) {
+        }
+        try {
+            f.clear = intent.getBooleanExtra("clearLights", false)
+                    || intent.getBooleanExtra("EXTRA_CLEAR_LIGHTS", false);
+        } catch (Throwable ignored) {
+        }
+        f.patched = isPatchedFrame(intent);
+        try {
+            f.standardStatus = ANaviReceiver.intExtra(intent, "trafficLightStatus", -99);
+        } catch (Throwable ignored) {
+        }
+        if (f.json == null) return f;
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray(f.json);
+            f.arrayCount = arr.length();
+            int n = Math.min(arr.length(), 6);
+            f.rawStatus = new int[n];
+            f.rawDir = new int[n];
+            java.util.Arrays.fill(f.rawStatus, -99);
+            java.util.Arrays.fill(f.rawDir, -1);
+            StringBuilder sb = new StringBuilder();
+            java.util.ArrayList<TrafficSignal> signals = new java.util.ArrayList<TrafficSignal>(3);
+            int waitRound = 0;
+            for (int i = 0; i < n; i++) {
+                org.json.JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                int raw = o.optInt("status", -99);
+                int dir = o.optInt("dir", -1);
+                f.rawStatus[i] = raw;
+                f.rawDir[i] = dir;
+                if (sb.length() > 0) sb.append(' ');
+                sb.append('#').append(i)
+                        .append(" st=").append(raw)
+                        .append(" cd=").append(o.optInt("countdown", -1))
+                        .append(" dir=").append(dir)
+                        .append(" wait=").append(o.optInt("waitNum", -1))
+                        .append(" show=").append(o.optInt("showType", -1));
+                if (!f.clear && i < 3) {
+                    int status = normalizePatchStatus(raw);
+                    if (status >= 0) {
+                        int direction = dir >= TrafficSignal.LEFT && dir <= TrafficSignal.RIGHT
+                                ? dir : TrafficSignal.UNKNOWN;
+                        int countdown = o.optInt("countdown", -1);
+                        if (signals.isEmpty()) waitRound = o.optInt("waitNum", 0);
+                        signals.add(new TrafficSignal(direction, status,
+                                countdown >= 0 ? countdown : -1));
+                    }
+                }
+            }
+            f.detail = sb.toString();
+            f.signals = signals.toArray(new TrafficSignal[signals.size()]);
+            f.waitRound = waitRound;
+        } catch (Throwable t) {
+            f.parseFailed = true;
+            f.parseError = String.valueOf(t);
+            f.rawStatus = null;
+            f.rawDir = null;
+            f.signals = TrafficSignal.EMPTY;
+            f.detail = "解析失败(" + t.getClass().getSimpleName() + ") 原文="
+                    + (f.json.length() > 300 ? f.json.substring(0, 300) + ".." : f.json);
+        }
+        return f;
+    }
+
+    /**
      * v3.10.0: 解析巡航补丁的 lightsData，并按 CameraLightInfo 的原始语义
      * （0=红、1/2=绿，dir 1/2/3=左/直/右）转成 NiSA 的 TrafficSignal。
      * clearLights / 空数组是明确的清灯信号，不能把 status=0 的红灯当成清灯。
      */
     public void updatePatchedTrafficLight(Intent intent) {
-        String json = null;
-        try {
-            json = intent.getStringExtra("lightsData");
-        } catch (Throwable ignored) {
-        }
-        int declared = ANaviReceiver.intExtra(intent, "lightsCount", -1);
-        boolean clear = false;
-        try {
-            clear = intent.getBooleanExtra("clearLights", false)
-                    || intent.getBooleanExtra("EXTRA_CLEAR_LIGHTS", false);
-        } catch (Throwable ignored) {
-        }
+        applyPatchedTrafficLight(parsePatchedFrame(intent));
+    }
 
-        java.util.ArrayList<TrafficSignal> parsed = new java.util.ArrayList<TrafficSignal>(3);
-        int arrayCount = -1;
-        int waitRound = 0;
-        if (!clear && json != null) {
-            try {
-                org.json.JSONArray arr = new org.json.JSONArray(json);
-                arrayCount = arr.length();
-                for (int i = 0; i < arr.length() && i < 3; i++) {
-                    org.json.JSONObject o = arr.optJSONObject(i);
-                    if (o == null) continue;
-                    int raw = o.optInt("status", -99);
-                    int status = normalizePatchStatus(raw);
-                    if (status < 0) continue;
-                    int dir = o.optInt("dir", 0);
-                    int direction = dir >= TrafficSignal.LEFT && dir <= TrafficSignal.RIGHT
-                            ? dir : TrafficSignal.UNKNOWN;
-                    int countdown = o.optInt("countdown", -1);
-                    if (parsed.isEmpty()) waitRound = o.optInt("waitNum", 0);
-                    parsed.add(new TrafficSignal(direction, status,
-                            countdown >= 0 ? countdown : -1));
-                }
-            } catch (Throwable failure) {
-                fl().log("TLP", "多灯 JSON 解析失败，保留尚未过期的数据: " + failure);
-                return;
-            }
+    /** P0-3：消费后台线程已解析好的补丁帧快照（主线程调用，不再重复解析 JSON）。 */
+    public void applyPatchedTrafficLight(PatchedFrame f) {
+        if (!f.clear && f.json != null && f.parseFailed) {
+            fl().log("TLP", "多灯 JSON 解析失败，保留尚未过期的数据: " + f.parseError);
+            return;
         }
-
         long now = SystemClock.elapsedRealtime();
-        if (clear || declared == 0 || arrayCount == 0) {
+        if (f.clear || f.declared == 0 || f.arrayCount == 0) {
             trafficLightMux.clearPatched();
             if (refreshTrafficLightSelection()) notifyNav();
             fl().log("TLP", "多灯来源明确清除，标准单灯来源独立保留");
             return;
         }
-        if (parsed.isEmpty()) {
+        TrafficSignal[] next = f.signals;
+        if (next == null || next.length == 0) {
             fl().log("TLP", "多灯帧无可解析灯态，保留尚未过期的数据");
             return;
         }
-
-        TrafficSignal[] next = parsed.toArray(new TrafficSignal[parsed.size()]);
         boolean rawRouteBacked = guide.hasRoute();
         synchronized (tl) {
             if (rawRouteBacked) tl.framesRoute++; else tl.framesCruise++;
         }
-        trafficLightMux.updatePatched(next, now, rawRouteBacked, waitRound);
+        trafficLightMux.updatePatched(next, now, rawRouteBacked, f.waitRound);
         boolean changed = refreshTrafficLightSelection();
         fl().log("TL", "补丁灯态 " + debugSignals(next)
                 + " 状态=" + amapStateLabel());

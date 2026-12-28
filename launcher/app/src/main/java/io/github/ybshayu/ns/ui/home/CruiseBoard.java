@@ -7,6 +7,7 @@ import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -90,6 +91,42 @@ public class CruiseBoard extends View {
     private boolean navInfoEnabled = true;
     private LinearGradient backdrop;
     private int backdropW = -1, backdropH = -1, backdropNight = -1;
+
+    /* P1-10：每帧分配缓存。原 drawCapsules 每帧 new LinearGradient ×3（带 x 坐标无法跨位置
+     * 复用），drawPrimaryNavCard / drawLanes 每帧 setColorFilter(color) 新建 ColorFilter。 */
+    private final int[] capHi = new int[4];
+    private final int[] capLo = new int[4];
+    private final LinearGradient[] capGrad = new LinearGradient[4];
+    private int capNext;
+    private final int[] tintColors = new int[4];
+    private final PorterDuffColorFilter[] tintFilters = new PorterDuffColorFilter[4];
+    private int tintNext;
+    private final Paint.FontMetrics fmBuf = new Paint.FontMetrics();
+
+    /** 垂直渐变与 x 无关，按 (hi,lo) 缓存即可跨三枚胶囊复用。 */
+    private LinearGradient capsuleGradient(int hi, int lo) {
+        for (int i = 0; i < capGrad.length; i++) {
+            if (capGrad[i] != null && capHi[i] == hi && capLo[i] == lo) return capGrad[i];
+        }
+        LinearGradient g = new LinearGradient(0, CAP_Y, 0, CAP_Y + CAP_H, hi, lo,
+                Shader.TileMode.CLAMP);
+        int slot = capNext++ & 3;
+        capHi[slot] = hi;
+        capLo[slot] = lo;
+        capGrad[slot] = g;
+        return g;
+    }
+
+    private PorterDuffColorFilter tintOf(int color) {
+        for (int i = 0; i < tintFilters.length; i++) {
+            if (tintFilters[i] != null && tintColors[i] == color) return tintFilters[i];
+        }
+        PorterDuffColorFilter f = new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN);
+        int slot = tintNext++ & 3;
+        tintColors[slot] = color;
+        tintFilters[slot] = f;
+        return f;
+    }
 
     /* ---------- 由 update() 灌入的显示快照 ---------- */
     private TrafficSignal[] sigs = TrafficSignal.EMPTY;
@@ -353,7 +390,7 @@ public class CruiseBoard extends View {
         }
         Drawable d = heroDraw;
         if (d != null) {
-            d.setColorFilter(Tokens.tx(), PorterDuff.Mode.SRC_IN);
+            d.setColorFilter(tintOf(Tokens.tx()));
             d.setBounds((int) (LX + 20f), (int) (NAV_Y + 48f),
                     (int) (LX + 20f + size), (int) (NAV_Y + 48f + size));
             d.draw(c);
@@ -401,8 +438,7 @@ public class CruiseBoard extends View {
                     : Tokens.lampDimLo();
             box.set(x, CAP_Y, x + CAP_W, CAP_Y + CAP_H);
             p.setStyle(Paint.Style.FILL);
-            p.setShader(new LinearGradient(x, CAP_Y, x, CAP_Y + CAP_H,
-                    hi, lo, Shader.TileMode.CLAMP));
+            p.setShader(capsuleGradient(hi, lo));
             c.drawRoundRect(box, CAP_H / 2f, CAP_H / 2f, p);
             p.setShader(null);
             boolean emphasized = active && navDir != TrafficSignal.UNKNOWN
@@ -471,7 +507,7 @@ public class CruiseBoard extends View {
             boolean advised = l != null && l.advised;
             int tint = advised ? adv : normal;
             if (d != null) {
-                d.setColorFilter(tint, PorterDuff.Mode.SRC_IN);
+                d.setColorFilter(tintOf(tint));
                 d.setBounds((int) (cx - size / 2f), (int) (LANE_Y + 4f),
                         (int) (cx + size / 2f), (int) (LANE_Y + 4f + size));
                 d.draw(c);
@@ -690,15 +726,20 @@ public class CruiseBoard extends View {
             float fit = Math.max(minSize, size * maxWidth / measured);
             p.setTextSize(fit);
             if (p.measureText(s) > maxWidth) {
-                int end = s.length();
-                while (end > 1 && p.measureText(s.substring(0, end) + "…") > maxWidth) end--;
-                s = s.substring(0, end) + "…";
+                /* P1-10：用二分查找替代逐字符 while + substring 的 O(n²) 截断。 */
+                int lo = 1, hi = s.length();
+                while (lo < hi) {
+                    int mid = (lo + hi + 1) >>> 1;
+                    if (p.measureText(s.substring(0, mid) + "…") <= maxWidth) lo = mid;
+                    else hi = mid - 1;
+                }
+                s = s.substring(0, lo) + "…";
             }
         }
         p.setColor(color);
         p.setTextAlign(align);
-        Paint.FontMetrics fm = p.getFontMetrics();
-        c.drawText(s, cx, cy - (fm.ascent + fm.descent) * 0.5f, p);
+        p.getFontMetrics(fmBuf);
+        c.drawText(s, cx, cy - (fmBuf.ascent + fmBuf.descent) * 0.5f, p);
     }
 
     private void drawArrow(Canvas c, int direction, float cx, float cy, float size, int color) {

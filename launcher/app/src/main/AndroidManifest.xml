@@ -29,7 +29,6 @@
         android:name=".LauncherApp"
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
-        android:largeHeap="true"
         android:hardwareAccelerated="true"
         android:theme="@style/AppTheme"
         android:configChanges="orientation|screenSize|keyboardHidden">
@@ -43,7 +42,7 @@
             android:screenOrientation="landscape"
             android:windowSoftInputMode="adjustPan"
             android:excludeFromRecents="true">
-            <intent-filter>
+            <intent-filter android:priority="1000">
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.HOME" />
@@ -51,12 +50,16 @@
             </intent-filter>
         </activity>
 
+        <!-- 开机启动：priority=1000 让 BOOT_COMPLETED 按序广播先投递到本接收器，
+             抢在车机自带桌面/高德开机自启之前拉起 NiSA 并把进程抬成前台服务。 -->
         <receiver
             android:name=".BootReceiver"
             android:enabled="true"
-            android:exported="true">
-            <intent-filter>
+            android:exported="false">
+            <intent-filter android:priority="1000">
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
             </intent-filter>
         </receiver>
 

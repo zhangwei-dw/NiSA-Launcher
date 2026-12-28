@@ -156,7 +156,10 @@ public class DockBar extends FrameLayout {
         progressTrack.setBackgroundColor(0x1AFFFFFF);
         progressFill = new View(c);
         progressFill.setBackground(Ui.glass(2f, 0xFF7CC4FF, 0));
-        progressTrack.addView(progressFill, new LayoutParams(0, LayoutParams.MATCH_PARENT));
+        /* P1-11：宽度固定撑满轨道，进度用 scaleX 表达——避免每秒 setLayoutParams 触发 requestLayout。 */
+        progressTrack.addView(progressFill, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        progressFill.setPivotX(0f);
+        progressFill.setScaleX(0f);
         progressTrack.setOnClickListener(new OnClickListener() {
             public void onClick(View v) {
                 if (listener != null && v.getWidth() > 0) {
@@ -218,10 +221,8 @@ public class DockBar extends FrameLayout {
             return;
         }
         if (progressTrack.getVisibility() != VISIBLE) progressTrack.setVisibility(VISIBLE);
-        FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) progressFill.getLayoutParams();
-        int w = progressTrack.getWidth();
-        p.width = (int) (w * Math.max(0f, Math.min(1f, ratio)));
-        progressFill.setLayoutParams(p);
+        /* P1-11：scaleX 不改布局参数，不触发 requestLayout（原实现每秒 setLayoutParams）。 */
+        progressFill.setScaleX(Math.max(0f, Math.min(1f, ratio)));
     }
 
     /** 蓝牙音乐未连接时的提示。 */

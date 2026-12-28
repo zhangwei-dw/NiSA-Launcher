@@ -149,12 +149,22 @@ public class SettingsPage extends Page {
     /* v2.1.5：系统自检面板。每 2 秒刷一次，但只在页面可见时才真的更新。 */
     private TextView[] healthBinder;
     private TextView healthAmap, healthWeather, healthNet, healthGps, healthLog;
+    /* P1-14：自检刷新只在页面可见时运行（原实现不可见时也每 2 秒空转一次）。
+     * 可见性切换由 onVisibilityChanged 启停，间隔放宽到 3 秒。 */
     private final Runnable healthRefresh = new Runnable() {
         public void run() {
-            if (isShown()) refreshHealth();
-            postDelayed(this, 2000);
+            if (!isShown()) return;
+            refreshHealth();
+            postDelayed(this, 3000);
         }
     };
+
+    @Override
+    protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        removeCallbacks(healthRefresh);
+        if (visibility == VISIBLE) postDelayed(healthRefresh, 250);
+    }
 
     public SettingsPage(Context c) {
         super(c, "设置", "桌面设置 · 系统设置走原车应用");
@@ -291,8 +301,8 @@ public class SettingsPage extends Page {
         cH.addView(healthHint, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
                 0, 0, 10, 0, 0));
 
-        refreshHealth();
-        postDelayed(healthRefresh, 2000);
+        /* P1-14：构造期不再同步跑 refreshHealth（含 PackageManager/Binder 调用）也不再启动空转定时器；
+         * 首次可见时由 onVisibilityChanged 调度。 */
 
         /* 原车系统设置 */
         FrameLayout p3 = panel(c);

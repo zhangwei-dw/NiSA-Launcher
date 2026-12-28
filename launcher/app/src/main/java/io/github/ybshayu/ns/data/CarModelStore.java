@@ -54,11 +54,13 @@ public final class CarModelStore {
         }
     }
 
-    /** 最多同时缓存 6 份：内置昼/夜 2 张 + 自定义 1 张 + 少量余量（每个版本键不同）。 */
-    private static final LruCache<String, Loaded> CACHE = new LruCache<String, Loaded>(6) {
+    /** P2：车模解码缓存按字节限容（原按 6 条计，1024 级位图每张可达 4MB）。 */
+    private static final int CACHE_BYTES = 12 * 1024 * 1024;
+    private static final LruCache<String, Loaded> CACHE = new LruCache<String, Loaded>(CACHE_BYTES) {
         @Override
         protected int sizeOf(String key, Loaded value) {
-            return 1;
+            return value == null || value.bitmap == null ? 0
+                    : Math.max(1, value.bitmap.getByteCount());
         }
     };
 

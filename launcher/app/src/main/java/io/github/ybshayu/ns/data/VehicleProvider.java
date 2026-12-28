@@ -18,24 +18,31 @@ public final class VehicleProvider {
 
     private final DataHub hub;
     private final Handler main;
-    private VehicleClient client;
-    private boolean registered;
-    private long lastCbMs;
+    /** P0-5：轮询与 Binder 取数放后台线程，主线程不再每 2 秒做同步 Binder 调用。 */
+    private final Handler bg;
+    private volatile VehicleClient client;
+    private volatile boolean registered;
+    private volatile long lastCbMs;
     private final Runnable poll = new Runnable() {
         @Override
         public void run() {
             pollOnce();
-            main.postDelayed(this, POLL_MS);
+            bg.postDelayed(this, POLL_MS);
         }
     };
 
     public VehicleProvider(DataHub hub, Handler main) {
+        this(hub, main, main);
+    }
+
+    public VehicleProvider(DataHub hub, Handler main, Handler bg) {
         this.hub = hub;
         this.main = main;
+        this.bg = bg == null ? main : bg;
     }
 
     public void start() {
-        main.post(new Runnable() {
+        bg.post(new Runnable() {
             @Override
             public void run() {
                 connect();
@@ -64,7 +71,7 @@ public final class VehicleProvider {
             }
         });
         pollOnce();
-        main.postDelayed(poll, POLL_MS);
+        bg.postDelayed(poll, POLL_MS);
     }
 
     private Context hubCtx() {
@@ -79,7 +86,14 @@ public final class VehicleProvider {
 
     private void copyFrom(VehicleClient.VehicleData d) {
         DataHub.Car c = hub.car;
+        boolean changed;
         synchronized (c) {
+            int oldSpeed = c.speed, oldRpm = c.rpm, oldFuel = c.fuelPercent, oldAvg = c.avgFuel;
+            int oldBattery = c.batteryPercent, oldPark = c.parkState, oldGear = c.gear;
+            long oldMileage = c.totalMileage;
+            boolean oldIgn = c.ign, oldIll = c.illKnown;
+            boolean oldBeam = c.beamLight, oldHigh = c.highBeam, oldRear = c.rearLight, oldFog = c.frontFog;
+            boolean[] oldDoors = c.doors == null ? null : c.doors.clone();
             // v3.2.1: value log - proves whether the car delivers
             // totalMileage etc. (B2 arbitration), 30 s heartbeat
             long nowL = android.os.SystemClock.elapsedRealtime();
@@ -135,33 +149,61 @@ public final class VehicleProvider {
                 c.illKnown = true;
             }
             c.updatedMs = android.os.SystemClock.elapsedRealtime();
+            changed = oldSpeed != c.speed || oldRpm != c.rpm || oldFuel != c.fuelPercent
+                    || oldAvg != c.avgFuel || oldBattery != c.batteryPercent
+                    || oldPark != c.parkState || oldGear != c.gear
+                    || oldMileage != c.totalMileage || oldIgn != c.ign
+                    || oldIll != c.illKnown || oldBeam != c.beamLight
+                    || oldHigh != c.highBeam || oldRear != c.rearLight
+                    || oldFog != c.frontFog || !java.util.Arrays.equals(oldDoors, c.doors);
         }
         // v3.3.2: ILL lights feed day/night as well (see DataHub.onLightChanged)
         if (d.illReceived) hub.onLightChanged();
-        hub.notifyCarPublic();
+        /* P0-5：仅在字段真的变化时通知 UI（原实现每次回调都全量刷新）。 */
+        if (changed) hub.notifyCarPublic();
     }
 
     private void pollOnce() {
         if (client == null || !registered) return;
         try {
             DataHub.Car c = hub.car;
+            boolean changed = false;
             synchronized (c) {
                 // Speed: trust the CB_SPEED callback stream; the polled
                 // getter is a fallback only after it goes silent for 5 s
                 // (0911: mixing both made the readout jump around).
                 if (android.os.SystemClock.elapsedRealtime() - lastCbMs > 5000) {
                     int sp = client.getSpeed();
-                    if (sp >= 0) c.speed = sp;
+                    if (sp >= 0 && sp != c.speed) {
+                        c.speed = sp;
+                        changed = true;
+                    }
                 }
                 boolean[] doors = client.getDoorState();
-                if (doors != null && doors.length >= 5) c.doors = doors;
-                c.ign = client.getIgnState();
-                c.acc = client.isAccOn();
+                if (doors != null && doors.length >= 5 && !java.util.Arrays.equals(doors, c.doors)) {
+                    c.doors = doors;
+                    changed = true;
+                }
+                boolean ign = client.getIgnState();
+                if (ign != c.ign) {
+                    c.ign = ign;
+                    changed = true;
+                }
+                boolean acc = client.isAccOn();
+                if (acc != c.acc) {
+                    c.acc = acc;
+                    changed = true;
+                }
                 int ps = client.getParkState();
-                if (ps >= 0) c.parkState = ps;
+                if (ps >= 0 && ps != c.parkState) {
+                    c.parkState = ps;
+                    changed = true;
+                }
+                /* updatedMs 仍每次刷新：DiagnoseProvider 用它判断车速回落是否超过 5 秒。 */
                 c.updatedMs = android.os.SystemClock.elapsedRealtime();
             }
-            hub.notifyCarPublic();
+            /* P0-5：字段没变就不通知主线程（原实现每 2 秒无条件 notifyCarPublic）。 */
+            if (changed) hub.notifyCarPublic();
         } catch (Throwable ignored) {
         }
     }
@@ -172,7 +214,7 @@ public final class VehicleProvider {
     }
 
     public void stop() {
-        main.removeCallbacks(poll);
+        bg.removeCallbacks(poll);
         if (client != null && registered) {
             try {
                 client.unregister();

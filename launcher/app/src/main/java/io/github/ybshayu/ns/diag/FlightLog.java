@@ -338,27 +338,32 @@ public final class FlightLog {
     }
 
     private void watchAmapPackages() {
+        if (amapPkgWatcher != null) return;   // P1-12：避免重复注册（原匿名 receiver 永不反注册）
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_PACKAGE_ADDED);
         filter.addAction(Intent.ACTION_PACKAGE_REMOVED);
         filter.addAction(Intent.ACTION_PACKAGE_REPLACED);
         filter.addAction(Intent.ACTION_PACKAGE_CHANGED);
         filter.addDataScheme("package");
+        amapPkgWatcher = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null || intent.getData() == null
+                        || !amapPkg().equals(intent.getData().getSchemeSpecificPart())) return;
+                if (logEnabled) log("AMAP_ENV", "安装事件 " + intent.getAction()
+                        + " 覆盖安装=" + intent.getBooleanExtra(Intent.EXTRA_REPLACING, false));
+                recordAmapEnvironment("安装事件");
+            }
+        };
         try {
-            ctx.registerReceiver(new BroadcastReceiver() {
-                @Override
-                public void onReceive(Context context, Intent intent) {
-                    if (intent == null || intent.getData() == null
-                            || !amapPkg().equals(intent.getData().getSchemeSpecificPart())) return;
-                    if (logEnabled) log("AMAP_ENV", "安装事件 " + intent.getAction()
-                            + " 覆盖安装=" + intent.getBooleanExtra(Intent.EXTRA_REPLACING, false));
-                    recordAmapEnvironment("安装事件");
-                }
-            }, filter);
+            ctx.registerReceiver(amapPkgWatcher, filter);
         } catch (Throwable failure) {
+            amapPkgWatcher = null;
             log("AMAP_ENV", "安装监听失败，使用定时核对 " + failure);
         }
     }
+
+    private BroadcastReceiver amapPkgWatcher;
 
     public static synchronized FlightLog get(Context c) {
         if (sInstance == null) sInstance = new FlightLog(c);
@@ -444,14 +449,30 @@ public final class FlightLog {
      * v1.7.8：**无视日志开关**的落盘（只给用户主动触发的诊断用，例如网络诊断页的
      * "落盘到日志"）。理由：那个按钮是用户明确要求把结果带出来的动作，
      * 而日志开关的意图是"停掉后台噪音"，不该拦用户主动的操作。
+     *
+     * <p>P1-12：改为异步入队 + 后台线程落盘，避免 UI 线程上的同步 flush / U 盘镜像
+     * 造成数秒阻塞（NetDiagOverlay 曾逐行调用，几十行就是几十次全量镜像）。
      */
     public void logForce(String tag, String msg) {
         enqueue(tag, msg);
-        try {
-            doFlush();
-            doBackupToUsb(true);
-        } catch (Throwable ignored) {
-        }
+        flushAsync();
+    }
+
+    /**
+     * P0-6 / P1-12：异步落盘 + U 盘镜像（不阻塞调用线程）。
+     * 用于广播回调 / 主线程场景；真正的"掉电前必须落盘"仍可用 {@link #logSync}。
+     */
+    public void flushAsync() {
+        submit(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    doFlush();
+                    doBackupToUsb(true);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
     }
 
     /** v3.3.2: the real versionName (the startup line used to hardcode one). */

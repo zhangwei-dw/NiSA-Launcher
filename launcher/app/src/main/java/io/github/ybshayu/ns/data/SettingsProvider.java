@@ -18,25 +18,32 @@ public final class SettingsProvider {
 
     private final DataHub hub;
     private final Handler main;
-    private SettingsClient client;
-    private boolean registered;
+    /** P0-5：轮询与 Binder 取数放后台线程，主线程不再每 3 秒做同步 Binder 调用。 */
+    private final Handler bg;
+    private volatile SettingsClient client;
+    private volatile boolean registered;
     private int lastIndex = -2;
 
     private final Runnable poll = new Runnable() {
         @Override
         public void run() {
             pollOnce();
-            main.postDelayed(this, POLL_MS);
+            bg.postDelayed(this, POLL_MS);
         }
     };
 
     public SettingsProvider(DataHub hub, Handler main) {
+        this(hub, main, main);
+    }
+
+    public SettingsProvider(DataHub hub, Handler main, Handler bg) {
         this.hub = hub;
         this.main = main;
+        this.bg = bg == null ? main : bg;
     }
 
     public void start() {
-        main.post(new Runnable() {
+        bg.post(new Runnable() {
             @Override
             public void run() {
                 try {
@@ -61,7 +68,7 @@ public final class SettingsProvider {
                 registered = client.register();
                 hub.fl().log("DN", "Settings 注册=" + registered);
                 pollOnce();
-                main.postDelayed(poll, POLL_MS);
+                bg.postDelayed(poll, POLL_MS);
             }
         });
     }
@@ -100,7 +107,7 @@ public final class SettingsProvider {
     }
 
     public void stop() {
-        main.removeCallbacks(poll);
+        bg.removeCallbacks(poll);
         if (client != null && registered) {
             try {
                 client.unregister();

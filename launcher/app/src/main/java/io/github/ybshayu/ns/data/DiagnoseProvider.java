@@ -22,25 +22,32 @@ public final class DiagnoseProvider {
 
     private final DataHub hub;
     private final Handler main;
-    private DiagnoseClient client;
-    private boolean registered;
-    private boolean pollWarned;
+    /** P0-5：轮询与 Binder 取数放后台线程，主线程不再每 2 秒做同步 Binder 调用。 */
+    private final Handler bg;
+    private volatile DiagnoseClient client;
+    private volatile boolean registered;
+    private volatile boolean pollWarned;
 
     private final Runnable poll = new Runnable() {
         @Override
         public void run() {
             pollOnce();
-            main.postDelayed(this, POLL_MS);
+            bg.postDelayed(this, POLL_MS);
         }
     };
 
     public DiagnoseProvider(DataHub hub, Handler main) {
+        this(hub, main, main);
+    }
+
+    public DiagnoseProvider(DataHub hub, Handler main, Handler bg) {
         this.hub = hub;
         this.main = main;
+        this.bg = bg == null ? main : bg;
     }
 
     public void start() {
-        main.post(new Runnable() {
+        bg.post(new Runnable() {
             @Override
             public void run() {
                 connect();
@@ -76,7 +83,7 @@ public final class DiagnoseProvider {
         hub.car.diagOnline = true;
         hub.fl().log("DIAG", "注册=" + registered);
         pollOnce();
-        main.postDelayed(poll, POLL_MS);
+        bg.postDelayed(poll, POLL_MS);
     }
 
     private void pollOnce() {
@@ -105,7 +112,9 @@ public final class DiagnoseProvider {
                     || c.diagDoors[0] != s.flDoor || c.diagDoors[1] != s.frDoor
                     || c.diagDoors[2] != s.rlDoor || c.diagDoors[3] != s.rrDoor
                     || c.diagDoors[4] != s.backDoor
-                    || (s.pkb >= 0 && c.parkState != s.pkb);
+                    || (s.pkb >= 0 && c.parkState != s.pkb)
+                    || (s.acc >= 0 && c.acc != (s.acc != 0))
+                    || (c.doorsKnown != (s.flDoor > -1));
             c.lights = s.lights;
             c.diagDoors[0] = s.flDoor;
             c.diagDoors[1] = s.frDoor;
@@ -117,7 +126,10 @@ public final class DiagnoseProvider {
             c.doorsKnown = s.flDoor > -1;
             if (s.speed >= 0 && SystemClock.elapsedRealtime() - c.updatedMs > 5000) {
                 // speed from here only as a fallback when CB_SPEED is silent
-                c.speed = s.speed;
+                if (c.speed != s.speed) {
+                    c.speed = s.speed;
+                    changed = true;
+                }
             }
             c.updatedMs = SystemClock.elapsedRealtime();
         }
@@ -139,7 +151,8 @@ public final class DiagnoseProvider {
                 hub.fl().log("DIAG", "原帧采样 " + s);
             }
         }
-        hub.notifyCarPublic();
+        /* P0-5：仅在字段真的变化时通知 UI（原实现每 2 秒无条件 notifyCarPublic）。 */
+        if (changed) hub.notifyCarPublic();
     }
 
     /** v2.1.5：看门狗/自检页用——是否持有连接。 */
@@ -148,7 +161,7 @@ public final class DiagnoseProvider {
     }
 
     public void stop() {
-        main.removeCallbacks(poll);
+        bg.removeCallbacks(poll);
         if (client != null && registered) {
             try {
                 client.unregister();

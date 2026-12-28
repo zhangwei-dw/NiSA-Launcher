@@ -13,6 +13,13 @@ public class ScalingRoot extends FrameLayout {
     public static final float DESIGN_W = 1280f;
     public static final float DESIGN_H = 720f;
 
+    /* P2：缓存上次应用的变换值，值没变就不调用 setter，避免每次 onMeasure 都触发
+     * RenderNode 失效 / 整树重绘（Android 9 硬件加速下收益明显）。 */
+    private float lastScale = Float.NaN;
+    private float lastTx = Float.NaN;
+    private float lastTy = Float.NaN;
+    private boolean pivotSet;
+
     public ScalingRoot(Context c) {
         super(c);
     }
@@ -39,12 +46,26 @@ public class ScalingRoot extends FrameLayout {
             child.measure(
                     MeasureSpec.makeMeasureSpec(childW, MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec((int) DESIGN_H, MeasureSpec.EXACTLY));
-            child.setPivotX(0);
-            child.setPivotY(0);
-            child.setScaleX(scale);
-            child.setScaleY(scale);
-            child.setTranslationX((w - childW * scale) / 2f);
-            child.setTranslationY((h - DESIGN_H * scale) / 2f);
+            if (!pivotSet) {
+                child.setPivotX(0);
+                child.setPivotY(0);
+                pivotSet = true;
+            }
+            if (scale != lastScale) {
+                child.setScaleX(scale);
+                child.setScaleY(scale);
+                lastScale = scale;
+            }
+            float tx = (w - childW * scale) / 2f;
+            float ty = (h - DESIGN_H * scale) / 2f;
+            if (tx != lastTx) {
+                child.setTranslationX(tx);
+                lastTx = tx;
+            }
+            if (ty != lastTy) {
+                child.setTranslationY(ty);
+                lastTy = ty;
+            }
         }
         setMeasuredDimension(w, h);
     }

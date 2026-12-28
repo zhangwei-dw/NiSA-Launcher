@@ -122,19 +122,30 @@ public class TravelCard extends FrameLayout {
 
     /* ================= 天气 ================= */
 
+    /* P1-11：每秒 refresh 时天气没变就不重建 Path / 字符串。 */
+    private int lastWeatherCode = Integer.MIN_VALUE;
+    private String lastCond = "";
+    private String lastDetail = "";
+
     /** 按 DataHub 快照刷新；没有可用数据时退化成提示。 */
     public void update(DataHub hub) {
         DataHub.Weather w = hub.weather;
         if (w.usable()) {
             weatherBox.setVisibility(VISIBLE);
             weatherHint.setVisibility(GONE);
-            weatherIcon.setPath(io.github.ybshayu.ns.ui.IconPaths.weather(w.code),
-                    IconPaths.VB, IconPaths.VB, IconPaths.STROKE);
-            weatherIcon.setColor(Palette.TX);
+            if (w.code != lastWeatherCode) {
+                lastWeatherCode = w.code;
+                weatherIcon.setPath(io.github.ybshayu.ns.ui.IconPaths.weather(w.code),
+                        IconPaths.VB, IconPaths.VB, IconPaths.STROKE);
+                weatherIcon.setColor(Palette.TX);
+            }
 
             String t = w.temp + "°";
             if (!t.equals(temp.getText().toString())) temp.setText(t);
-            cond.setText(w.text);
+            if (!w.text.equals(lastCond)) {
+                lastCond = w.text;
+                cond.setText(w.text);
+            }
 
             StringBuilder sb = new StringBuilder();
             if (w.tempMin != Integer.MIN_VALUE && w.tempMax != Integer.MIN_VALUE) {
@@ -152,7 +163,11 @@ public class TravelCard extends FrameLayout {
                 if (sb.length() > 0) sb.append(" · ");
                 sb.append(upd);
             }
-            detail.setText(sb);
+            String detailStr = sb.toString();
+            if (!detailStr.equals(lastDetail)) {
+                lastDetail = detailStr;
+                detail.setText(detailStr);
+            }
             return;
         }
 

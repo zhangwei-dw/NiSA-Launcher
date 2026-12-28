@@ -63,6 +63,11 @@ public final class MinimBackdrop {
         cache = null;
     }
 
+    /** P0-4/P2：低内存时丢弃模糊底图缓存（下次绘制按需重建，只 ~126KB）。 */
+    public static void trimMemory() {
+        cache = null;
+    }
+
     /**
      * 把卡片位置的模糊壁纸画到 canvas（0,0,cardW,cardH），失败返回 false 让调用方用纯色兜底。
      * 调用前 canvas 已经 clipPath 成圆角矩形。

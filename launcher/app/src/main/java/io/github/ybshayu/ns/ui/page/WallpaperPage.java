@@ -64,8 +64,21 @@ public class WallpaperPage extends Page {
     }
 
     /* ---------- 缩略图：全页共用一个缓存与线程池 ---------- */
-    private static final LruCache<String, Bitmap> THUMB_CACHE = new LruCache<String, Bitmap>(24);
+    /** P2：缩略图缓存按字节限容（原按 24 条计，约 3~6MB 常驻）。 */
+    private static final int THUMB_CACHE_BYTES = 3 * 1024 * 1024;
+    private static final LruCache<String, Bitmap> THUMB_CACHE =
+            new LruCache<String, Bitmap>(THUMB_CACHE_BYTES) {
+                @Override
+                protected int sizeOf(String key, Bitmap value) {
+                    return value == null ? 0 : Math.max(1, value.getByteCount());
+                }
+            };
     private static final ExecutorService THUMB_POOL = Executors.newFixedThreadPool(2);
+
+    /** P0-4/P2：内存紧张时丢弃缩略图缓存（重新进入页面会按需解码）。 */
+    public static void trimMemory() {
+        THUMB_CACHE.evictAll();
+    }
 
     /* v1.9.24：自动扫描上限与壁纸门槛（横屏、至少 1280×720、≤30MB） */
     private static final int SCAN_MAX_RESULTS = 240;
@@ -726,6 +739,7 @@ public class WallpaperPage extends Page {
 
     private void loadThumb(final ImageView iv, final String path) {
         final String key = path == null ? "" : path;
+        iv.setTag(key);
         Bitmap cached = THUMB_CACHE.get(key);
         if (cached != null && !cached.isRecycled()) {
             iv.setImageBitmap(cached);
@@ -738,6 +752,10 @@ public class WallpaperPage extends Page {
                 THUMB_CACHE.put(key, b);
                 main.post(new Runnable() {
                     public void run() {
+                        /* P1-B8：快速滑动/切页后 ImageView 可能已被复用或脱离窗口，
+                         * 只有 tag 仍匹配当前项时才回填，避免错图与无谓 invalidate。 */
+                        if (!key.equals(iv.getTag())) return;
+                        if (iv.getWindowToken() == null) return;   // 已脱离窗口（API 16 兼容）
                         iv.setImageBitmap(b);
                     }
                 });

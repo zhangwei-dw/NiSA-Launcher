@@ -449,7 +449,12 @@ public class StatusBar extends FrameLayout {
     }
 
     /** 状态胶囊：0 = 隐藏，1 = 导航中（绿），2 = 巡航中（蓝）。 */
+    private int lastCapsuleMode = -1;
+
     public void setCapsule(int mode) {
+        /* P1-11：每秒 refresh 都会调用，模式没变就别重建背景/圆点 Drawable。 */
+        if (mode == lastCapsuleMode) return;
+        lastCapsuleMode = mode;
         if (mode == 0) {
             capsule.setVisibility(GONE);
             return;

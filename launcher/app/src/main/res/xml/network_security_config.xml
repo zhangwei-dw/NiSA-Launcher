@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  网络安全配置（备用，需编译平台 >= android-24 时在 AndroidManifest.xml 的
+  <application> 上引用 android:networkSecurityConfig="@xml/network_security_config"）。
+  当前工程用 android-19 平台链接，aapt2 不识别该属性（仅支持 API 24+ 平台）；
+  在切换编译平台前，等效约束由 WeatherProvider.tryGet() 在代码层执行：
+  仅允许 https://www.amap.com/service/*、禁止重定向、响应体上限 64KB。
+-->
+<network-security-config>
+    <!-- 全局禁止明文 HTTP -->
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <!-- 天气/逆地理接口固定走高德 HTTPS，禁止降到 HTTP -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">amap.com</domain>
+    </domain-config>
+</network-security-config>

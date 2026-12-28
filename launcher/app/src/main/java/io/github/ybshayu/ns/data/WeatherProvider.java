@@ -64,6 +64,10 @@ public class WeatherProvider {
 
     private static final int CONNECT_TIMEOUT = 8000;
     private static final int READ_TIMEOUT = 10000;
+    /* 安全：只允许 https://www.amap.com/service/* 的固定接口；响应体上限 64KB
+     * （正常天气/逆地理 JSON 仅几 KB，超限视为异常响应直接丢弃）。 */
+    private static final String AMAP_HOST = "www.amap.com";
+    private static final int MAX_RESPONSE_BYTES = 64 * 1024;
 
     /** 成功之后再隔多久重取。 */
     private static final long FRESH_MS = 30 * 60 * 1000L;
@@ -603,6 +607,18 @@ public class WeatherProvider {
 
     /* ---------- HTTP ---------- */
 
+    /** 白名单校验：只允许 https://www.amap.com/service/*（防止被改写成内网/明文地址）。 */
+    private static boolean allowedUrl(String url) {
+        try {
+            URL u = new URL(url);
+            return "https".equalsIgnoreCase(u.getProtocol())
+                    && AMAP_HOST.equalsIgnoreCase(u.getHost())
+                    && u.getPath() != null && u.getPath().startsWith("/service/");
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     String httpGet(String url) {
         String body = tryGet(url, false);
         if (body == null && url.startsWith("https://")) {
@@ -613,14 +629,21 @@ public class WeatherProvider {
     }
 
     private String tryGet(String url, boolean forceTls12) {
+        if (!allowedUrl(url)) {
+            Log.w(TAG, "天气请求被拒绝（非 HTTPS 白名单地址）");
+            return null;
+        }
         HttpURLConnection c = null;
+        InputStream in = null;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
             c.setConnectTimeout(CONNECT_TIMEOUT);
             c.setReadTimeout(READ_TIMEOUT);
             c.setRequestProperty("User-Agent", UA);
             c.setRequestProperty("Accept", "*/*");
-            c.setInstanceFollowRedirects(true);
+            /* 安全：禁止跟随重定向（防止被 30x 引到 HTTP 或内网地址），3xx 直接按失败处理。 */
+            c.setInstanceFollowRedirects(false);
+            c.setUseCaches(false);
             if (forceTls12 && c instanceof javax.net.ssl.HttpsURLConnection) {
                 javax.net.ssl.SSLContext sc = javax.net.ssl.SSLContext.getInstance("TLSv1.2");
                 sc.init(null, null, null);
@@ -631,17 +654,31 @@ public class WeatherProvider {
                 Log.w(TAG, "天气服务 HTTP " + code);
                 return null;
             }
-            InputStream in = c.getInputStream();
+            in = c.getInputStream();
             ByteArrayOutputStream bo = new ByteArrayOutputStream();
             byte[] buf = new byte[4096];
             int n;
-            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
-            in.close();
+            int total = 0;
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+                /* 安全：响应体上限，避免异常大响应一次分配大内存（3GB 车机上会形成峰值）。 */
+                if (total > MAX_RESPONSE_BYTES) {
+                    Log.w(TAG, "天气响应超过 " + MAX_RESPONSE_BYTES + " 字节，已丢弃");
+                    return null;
+                }
+                bo.write(buf, 0, n);
+            }
             return new String(bo.toByteArray(), "UTF-8");
         } catch (Throwable t) {
             Log.w(TAG, "天气连接失败 " + t.getClass().getSimpleName());
             return null;
         } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Throwable ignored) {
+                }
+            }
             if (c != null) c.disconnect();
         }
     }

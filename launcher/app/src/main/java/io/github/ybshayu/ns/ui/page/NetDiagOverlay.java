@@ -112,12 +112,18 @@ public class NetDiagOverlay extends FrameLayout {
         save.setPadding(18, 10, 18, 10);
         save.setOnClickListener(new OnClickListener() {
             public void onClick(View v) {
-                log.logForce("NET", "==== 诊断结果落盘（下面是最近一次诊断的全部行）====");
+                /* P1-12：原实现逐行 logForce，每行都触发一次 flush + U 盘全量镜像
+                 * （几十行 = 几十次数秒级同步 I/O）。合并成一条，只落盘一次。 */
+                StringBuilder sb = new StringBuilder();
+                sb.append("==== 诊断结果落盘（下面是最近一次诊断的全部行）====\n");
                 for (int i = 0; i < recorded.size(); i++) {
-                    log.logForce("NET", recorded.get(i));
+                    sb.append(recorded.get(i));
+                    if (i + 1 < recorded.size()) sb.append('\n');
                 }
+                log.logForce("NET", sb.toString());
                 log.mark("网络诊断结果已要求带出（U 盘 /sdcard/nisalog/）");
-                if (listener != null) listener.onToast("已写入飞行日志，U 盘 /sdcard/nisalog/");            }
+                if (listener != null) listener.onToast("已写入飞行日志，U 盘 /sdcard/nisalog/");
+            }
         });
         head.addView(save, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
                 0, 12, 0, 0, 0));

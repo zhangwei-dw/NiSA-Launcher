@@ -104,6 +104,18 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     private final Page[] pages = new Page[PAGE_COUNT];
     private int current = -1;
 
+    /* P0-4：向单例 DataHub 注册的监听要保存引用，onDestroy 时逐一反注册，
+     * 否则每次 Activity 重建都会把整棵 View 树泄漏在单例里。 */
+    private DataHub.NavListener navListener;
+    private DataHub.MusicListener musicListener;
+    private DataHub.CarListener carListener;
+    private DataHub.ConnListener connListener;
+    private DataHub.AirListener airListener;
+    private DataHub.WeatherListener weatherListener;
+    private Page.Host pageHost;
+    /** 复用同一个 Calendar，避免每秒 tick 分配。 */
+    private final Calendar clockCal = Calendar.getInstance();
+
     private final Handler main = new Handler(Looper.getMainLooper());
 
     /**
@@ -184,11 +196,24 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     private boolean homeResumed;
     /** v2.9.13：开机复位序列只排一次，避免 BootReceiver + HOME 双入口重复排队。 */
     private boolean bootReassertScheduled;
+    /** 开机抢前台窗口截止时刻（elapsedRealtime）；0 = 非开机窗口。 */
+    private long bootWindowEndMs;
+    /** 开机窗口内失焦回抢计数，封顶防止与车机桌面无限互抢。 */
+    private int bootReassertCount;
+    private static final int BOOT_REASSERT_MAX = 24;
+    /** 系统判定「用户主动离开桌面」的时刻（Home 键/切换任务时由 onUserLeaveHint 回调）。 */
+    private long userLeaveHintAt;
 
-    /* v2.1.0：开机后把桌面拉回前台（车机自己的高德自启动会抢焦点）。 */
+    /* 开机后把桌面拉回前台（车机自带桌面/高德开机自启会抢焦点）。 */
     private final Runnable bootReassertTask = new Runnable() {
         public void run() {
             if (homeResumed) return;
+            long now = SystemClock.elapsedRealtime();
+            if (now > bootWindowEndMs) return;
+            if (bootReassertCount >= BOOT_REASSERT_MAX) return;
+            /* 用户主动跳去别的应用（导航/应用卡）时让路，不抢。 */
+            if (lastUserJumpMs > 0 && now - lastUserJumpMs < 90000) return;
+            bootReassertCount++;
             bringToFront();
         }
     };
@@ -256,8 +281,9 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
                     new Runnable() {
                         public void run() {
-                            if (pages[PAGE_SETTINGS] instanceof SettingsPage) {
-                                ((SettingsPage) pages[PAGE_SETTINGS]).resetAllColors();
+                            Page pg = ensurePage(PAGE_SETTINGS);
+                            if (pg instanceof SettingsPage) {
+                                ((SettingsPage) pg).resetAllColors();
                             }
                         }
                     }, 900);
@@ -395,17 +421,17 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         }
 
         ThemeState.addListener(this);
-        hub.addNavListener(new DataHub.NavListener() {
+        navListener = new DataHub.NavListener() {
             public void onNav() {
                 requestRefresh();
             }
-        });
-        hub.addMusicListener(new DataHub.MusicListener() {
+        };
+        musicListener = new DataHub.MusicListener() {
             public void onMusic() {
                 requestRefresh();
             }
-        });
-        hub.addCarListener(new DataHub.CarListener() {
+        };
+        carListener = new DataHub.CarListener() {
             public void onCar() {
                 /* v2.1.0：灯光字节一变，立即清掉手动昼夜覆盖并重刷壁纸，
                  * 不再等 tick 的 1 秒轮询（用户要求“切灯就立即跟随”）。 */
@@ -417,22 +443,28 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                 }
                 requestRefresh();
             }
-        });
-        hub.addConnListener(new DataHub.ConnListener() {
+        };
+        connListener = new DataHub.ConnListener() {
             public void onConn() {
                 requestRefresh();
             }
-        });
-        hub.addAirListener(new DataHub.AirListener() {
+        };
+        airListener = new DataHub.AirListener() {
             public void onAir() {
                 requestRefresh();
             }
-        });
-        hub.addWeatherListener(new DataHub.WeatherListener() {
+        };
+        weatherListener = new DataHub.WeatherListener() {
             public void onWeather() {
                 requestRefresh();
             }
-        });
+        };
+        hub.addNavListener(navListener);
+        hub.addMusicListener(musicListener);
+        hub.addCarListener(carListener);
+        hub.addConnListener(connListener);
+        hub.addAirListener(airListener);
+        hub.addWeatherListener(weatherListener);
         /* v2.5.7：方控（方向盘按键）整体取消 —— 按键监听已移除，见 CHANGELOG。 */
 
         /* 用户自定义配色：默认全 0，等于规范原样 */
@@ -473,15 +505,17 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         updateClock();
         applyColors();
 
-        /* v2.1.0：开机窗口内把桌面拉回前台。实车 2026-10-20 反馈：开机后桌面出来一下，
-         * 车机自己的高德自启动又盖上来，必须手动按 Home。这里在 8/20/35 秒各复位一次。 */
+        /* 开机窗口内把桌面拉回前台：车机自带桌面开机优先级比 NiSA 高，会先起来。
+         * 策略：BOOT_COMPLETED 里先拉起本 Activity（BootReceiver），这里再用「定时 + 失焦即回抢」
+         * 把它盖回来。首枪提前到 1.5 秒，之后拉长间隔；最多 24 次封顶，避免无限互抢。 */
         boolean bootWindow = (getIntent() != null
                 && getIntent().getBooleanExtra("fromBoot", false))
                 || SystemClock.elapsedRealtime() < 60000;
         if (bootWindow && !bootReassertScheduled) {
             bootReassertScheduled = true;
-            /* v2.9.13：多排几次，覆盖慢开机/系统桌面晚起；只有桌面不在前台且用户没主动跳走才拉。 */
-            long[] delays = {5000, 10000, 16000, 24000, 34000, 46000, 60000, 80000};
+            long now = SystemClock.elapsedRealtime();
+            bootWindowEndMs = Math.max(now + 60000L, 90000L);
+            long[] delays = {1500, 4000, 9000, 16000, 28000, 45000};
             for (int i = 0; i < delays.length; i++) {
                 main.postDelayed(bootReassertTask, delays[i]);
             }
@@ -508,6 +542,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     protected void onResume() {
         super.onResume();
         homeResumed = true;
+        main.removeCallbacks(bootReassertTask);   // 已在前台，撤销待执行的抢前台任务
         if (trafficReplay != null) trafficReplay.resume();
         wallpaperResumed = true;
         home.refreshHomeLock();
@@ -530,6 +565,19 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     protected void onPause() {
         super.onPause();
         homeResumed = false;
+        long now = SystemClock.elapsedRealtime();
+        /* 用户按 Home 键 / 最近任务 / 系统主动切换时，系统会先回调 onUserLeaveHint；
+         * 车机自带桌面在后台被系统拉起时不会走这个回调。借此区分“用户主动走”与“被盖住”。 */
+        boolean userLeft = userLeaveHintAt > 0 && now - userLeaveHintAt < 1500L;
+        if (userLeft) lastUserJumpMs = now;   // 用户主动离开：开机窗口内也不抢回来
+        boolean userJumpRecent = lastUserJumpMs > 0 && now - lastUserJumpMs < 90000L;
+        /* 开机窗口内一失焦（典型：车机自带桌面后启动盖上来）就 0.7 秒后回抢，
+         * 比等固定定时器响应快；用户主动跳走时这里直接不排、bootReassertTask 也会让路。 */
+        if (!userLeft && !userJumpRecent && bootWindowEndMs > 0 && now <= bootWindowEndMs
+                && bootReassertCount < BOOT_REASSERT_MAX) {
+            main.removeCallbacks(bootReassertTask);
+            main.postDelayed(bootReassertTask, 700);
+        }
         if (trafficReplay != null) trafficReplay.pause();
         wallpaperResumed = false;
         updateWallpaperPlayback();
@@ -538,6 +586,29 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         main.removeCallbacks(tick);
         main.removeCallbacks(refreshTask);
         refreshPending = false;
+    }
+
+    /** 系统回调：用户主动离开桌面（Home 键 / 切换任务等）。 */
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        userLeaveHintAt = SystemClock.elapsedRealtime();
+    }
+
+    /**
+     * 所有从桌面发起的对外跳转（应用卡/应用页/快捷面板/设置页系统入口/卸载确认页等）
+     * 都统一经过这里：只要目标不是本应用自己的 HomeActivity，就记为用户主动离开，
+     * 开机窗口内不再把桌面抢回来。
+     */
+    @Override
+    public void startActivity(Intent intent) {
+        boolean toSelf = intent != null && intent.getComponent() != null
+                && getPackageName().equals(intent.getComponent().getPackageName())
+                && HomeActivity.class.getName().equals(intent.getComponent().getClassName());
+        if (!toSelf) {
+            lastUserJumpMs = SystemClock.elapsedRealtime();
+        }
+        super.startActivity(intent);
     }
 
     /**
@@ -562,9 +633,66 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         if (trafficReplay != null) trafficReplay.destroy();
         if (dynamicWallpaper != null) dynamicWallpaper.setVideo("");
         ThemeState.removeListener(this);
+        /* P0-4：DataHub 是进程单例，不反注册会把整棵 View 树（含 4 个内页）永久持有。 */
+        if (hub != null) {
+            hub.removeNavListener(navListener);
+            hub.removeMusicListener(musicListener);
+            hub.removeCarListener(carListener);
+            hub.removeConnListener(connListener);
+            hub.removeAirListener(airListener);
+            hub.removeWeatherListener(weatherListener);
+        }
+        /* P0-4：MinimBackdrop 的静态 source 持有 WallpaperView（进而持有 Activity）。 */
+        io.github.ybshayu.ns.ui.minim.MinimBackdrop.setSource(null);
+        if (wallpaper != null) wallpaper.setCustom(null);
+        recycleWallpaperBitmaps();
         if (appRepo != null) appRepo.stop();
         main.removeCallbacksAndMessages(null);
         super.onDestroy();
+    }
+
+    private void recycleWallpaperBitmaps() {
+        if (dayBmp != null && !dayBmp.isRecycled()) dayBmp.recycle();
+        if (nightBmp != null && !nightBmp.isRecycled()) nightBmp.recycle();
+        dayBmp = null;
+        nightBmp = null;
+        loadedDayPath = "";
+        loadedNightPath = "";
+    }
+
+    /**
+     * P0-4：3GB 车机上被系统提示内存紧张时主动释放可重建的缓存（图标 / 缩略图 /
+     * 毛玻璃底图 / 未在显示的壁纸槽），避免被 LMK 直接杀掉。
+     */
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (hub == null || prefs == null) return;
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            io.github.ybshayu.ns.data.AppRepo.trimMemory();
+            io.github.ybshayu.ns.ui.page.WallpaperPage.trimMemory();
+            io.github.ybshayu.ns.ui.minim.MinimBackdrop.trimMemory();
+            /* P2：内存吃紧时自动把极简页毛玻璃降级为纯色卡面（下次换壁纸/昼夜时按偏好恢复）。 */
+            if (io.github.ybshayu.ns.ui.minim.MinimSkin.glass()) {
+                io.github.ybshayu.ns.ui.minim.MinimSkin.setGlass(false);
+                if (home != null) home.refreshMinimGlass();
+            }
+        }
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            /* 只释放当前没有显示的那一槽；正在显示的位图仍被 WallpaperView 引用。 */
+            boolean night = effectiveNight();
+            Bitmap keep = night ? nightBmp : dayBmp;
+            if (dayBmp != null && dayBmp != keep) {
+                if (!dayBmp.isRecycled()) dayBmp.recycle();
+                dayBmp = null;
+                loadedDayPath = "";
+            }
+            if (nightBmp != null && nightBmp != keep) {
+                if (!nightBmp.isRecycled()) nightBmp.recycle();
+                nightBmp = null;
+                loadedNightPath = "";
+            }
+        }
     }
 
     /* ================= UI 搭建 ================= */
@@ -584,15 +712,9 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         /* v2.9.8：极简页毛玻璃底图以壁纸层为模糊来源 */
         io.github.ybshayu.ns.ui.minim.MinimBackdrop.setSource(wallpaper);
 
-        dynamicWallpaper = new DynamicWallpaperView(this);
-        dynamicWallpaper.setListener(new DynamicWallpaperView.Listener() {
-            public void onPlaybackError() {
-                toast("动态壁纸暂时无法播放，已显示静态封面");
-            }
-        });
-        stage.addView(dynamicWallpaper, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-
+        /* P0-1：此前这里连续执行了两遍完全相同的 new DynamicWallpaperView + addView，
+         * 第一个实例被字段覆盖后仍滞留在 stage 里（孤儿 TextureView ~8MB GPU 缓冲 +
+         * 广播监听永不反注册）。只创建一份。 */
         dynamicWallpaper = new DynamicWallpaperView(this);
         dynamicWallpaper.setListener(new DynamicWallpaperView.Listener() {
             public void onPlaybackError() {
@@ -833,7 +955,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     }
 
     private void buildPages() {
-        Page.Host host = new Page.Host() {
+        pageHost = new Page.Host() {
             public void onBack() {
                 showPage(-1);
             }
@@ -846,121 +968,149 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                 return stage;
             }
         };
+        /* P1-8：四个内页不再在冷启动时全部构造（AppsPage/SettingsPage/WallpaperPage 都很重），
+         * 改为首次打开时由 ensurePage() 按需创建。 */
+    }
 
-        final AppsPage ap = new AppsPage(this, appRepo, prefs);
-        final WallpaperPage wp = new WallpaperPage(this);
-        final ScenarioPage sp = new ScenarioPage(this);
-        final SettingsPage stp = new SettingsPage(this);
+    /**
+     * P1-8：按需构造内页，插到顶栏之下（保持原 z 序），首次切到该页才付构造成本。
+     */
+    private Page ensurePage(int index) {
+        if (index < 0 || index >= PAGE_COUNT) return null;
+        if (pages[index] != null) return pages[index];
+        Page p = null;
+        switch (index) {
+            case PAGE_APPS: {
+                final AppsPage ap = new AppsPage(this, appRepo, prefs);
+                ap.setListener(new AppsPage.Listener() {
+                    public void onApp(String pkg, String label) {
+                        launchPkg(pkg, label);
+                    }
 
-        pages[PAGE_APPS] = ap;
-        pages[PAGE_WALLPAPER] = wp;
-        pages[PAGE_SCENARIO] = sp;
-        pages[PAGE_SETTINGS] = stp;
-
-        ap.setListener(new AppsPage.Listener() {
-            public void onApp(String pkg, String label) {
-                launchPkg(pkg, label);
+                    public void onFavChanged() {
+                        home.refreshApps();
+                    }
+                });
+                p = ap;
+                break;
             }
+            case PAGE_WALLPAPER: {
+                final WallpaperPage wp = new WallpaperPage(this);
+                wp.bind(prefs);
+                wp.setListener(new WallpaperPage.Listener() {
+                    public void onWallpaperChanged() {
+                        applyWallpaper(true);
+                    }
 
-            public void onFavChanged() {
-                home.refreshApps();
+                    public void onModeChanged(int mode) {
+                        applyWallpaper(true);
+                    }
+
+                    public void toast(String msg) {
+                        HomeActivity.this.toast(msg);
+                    }
+                });
+                p = wp;
+                break;
             }
-        });
-
-        wp.bind(prefs);
-        wp.setListener(new WallpaperPage.Listener() {
-            public void onWallpaperChanged() {
-                applyWallpaper(true);
+            case PAGE_SCENARIO: {
+                final ScenarioPage sp = new ScenarioPage(this);
+                sp.bind(prefs);
+                p = sp;
+                break;
             }
+            case PAGE_SETTINGS: {
+                final SettingsPage stp = new SettingsPage(this);
+                stp.bind(prefs);
+                /* v1.0.2 第 6 项：锁定行副文字首次填充（构造期 home 尚未建好，只能延后）。 */
+                stp.post(new Runnable() {
+                    public void run() {
+                        refreshHomeLockDesc();
+                    }
+                });
+                stp.setListener(new SettingsPage.Listener() {
+                    public void onColorsChanged() {
+                        applyColors();
+                    }
 
-            public void onModeChanged(int mode) {
-                applyWallpaper(true);
+                    /** v2.4.4：两个「显示导航信息」开关，改完立刻生效。 */
+                    public void onNavInfoChanged() {
+                        if (home != null) home.applyNavInfoSwitches();
+                        refresh();
+                    }
+
+                    public void onNaviVoiceVolumeChanged(boolean enabled) {
+                        if (hub != null) hub.setNaviVoiceVolumeEnabled(enabled);
+                    }
+
+                    /** v1.0.2 第 6 项：主页锁定开关变化即刻生效。 */
+                    public void onHomeLockChanged() {
+                        home.refreshHomeLock();
+                        refreshHomeLockDesc();
+                    }
+
+                    /** v2.9.9：极简页毛玻璃开关，立即重画三张卡。 */
+                    public void onMinimGlassChanged() {
+                        if (home != null) home.refreshMinimGlass();
+                    }
+
+                    /** v1.1.1：车辆模型切换，立即换掉极简导航卡的车模图片。 */
+                    public void onCarModelChanged() {
+                        if (home != null) home.refreshMinimCarModel();
+                    }
+
+                    public void onOpenPage(int which) {
+                        switch (which) {
+                            /* v2.5.7：case 0（方向盘按键页）随方控一起删除。 */
+                            case 1:
+                                showPage(PAGE_SCENARIO);
+                                break;
+                            case 2:
+                                showPage(PAGE_WALLPAPER);
+                                break;
+                            default:
+                                toast("NiSA桌面 · " + LauncherApp.versionName(HomeActivity.this));
+                                break;
+                        }
+                    }
+
+                    public void onWeatherCity(int adcode, String name) {
+                        if (hub.weather() == null) return;
+                        hub.weather().setManualCity(adcode, name);
+                        toast(adcode == 0 ? "天气城市：自动定位" : "天气城市：" + name);
+                    }
+
+                    public void onWeatherRefresh() {
+                        refreshWeather(true);
+                    }
+
+                    public void toast(String msg) {
+                        HomeActivity.this.toast(msg);
+                    }
+                });
+                p = stp;
+                break;
             }
-
-            public void toast(String msg) {
-                HomeActivity.this.toast(msg);
-            }
-        });
-
-        sp.bind(prefs);
-
-        stp.bind(prefs);
-        /* v1.0.2 第 6 项：锁定行副文字首次填充（构造期 home 尚未建好，只能延后）。 */
-        stp.post(new Runnable() {
-            public void run() {
-                refreshHomeLockDesc();
-            }
-        });
-        stp.setListener(new SettingsPage.Listener() {
-            public void onColorsChanged() {
-                applyColors();
-            }
-
-            /** v2.4.4：两个「显示导航信息」开关，改完立刻生效。 */
-            public void onNavInfoChanged() {
-                if (home != null) home.applyNavInfoSwitches();
-                refresh();
-            }
-
-            public void onNaviVoiceVolumeChanged(boolean enabled) {
-                if (hub != null) hub.setNaviVoiceVolumeEnabled(enabled);
-            }
-
-            /** v1.0.2 第 6 项：主页锁定开关变化即刻生效。 */
-            public void onHomeLockChanged() {
-                home.refreshHomeLock();
-                refreshHomeLockDesc();
-            }
-
-            /** v2.9.9：极简页毛玻璃开关，立即重画三张卡。 */
-            public void onMinimGlassChanged() {
-                if (home != null) home.refreshMinimGlass();
-            }
-
-            /** v1.1.1：车辆模型切换，立即换掉极简导航卡的车模图片。 */
-            public void onCarModelChanged() {
-                if (home != null) home.refreshMinimCarModel();
-            }
-
-            public void onOpenPage(int which) {
-                switch (which) {
-                    /* v2.5.7：case 0（方向盘按键页）随方控一起删除。 */
-                    case 1:
-                        showPage(PAGE_SCENARIO);
-                        break;
-                    case 2:
-                        showPage(PAGE_WALLPAPER);
-                        break;
-                    default:
-                        toast("NiSA桌面 · " + LauncherApp.versionName(HomeActivity.this));
-                        break;
-                }
-            }
-
-            public void onWeatherCity(int adcode, String name) {
-                if (hub.weather() == null) return;
-                hub.weather().setManualCity(adcode, name);
-                toast(adcode == 0 ? "天气城市：自动定位" : "天气城市：" + name);
-            }
-
-            public void onWeatherRefresh() {
-                refreshWeather(true);
-            }
-
-            public void toast(String msg) {
-                HomeActivity.this.toast(msg);
-            }
-        });
-
-        for (Page p : pages) {
-            p.setHost(host);
-            p.setVisibility(View.GONE);
-            stage.addView(p, new FrameLayout.LayoutParams(
+            default:
+                break;
+        }
+        if (p == null) return null;
+        p.setHost(pageHost);
+        p.setVisibility(View.GONE);
+        if (stage != null) {
+            int at = statusBar != null ? stage.indexOfChild(statusBar) : -1;
+            if (at < 0) at = stage.getChildCount();
+            stage.addView(p, at, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         }
-
-        /* toast 要在最上层 */
+        pages[index] = p;
+        /* 惰性创建的内页内文字用默认色构造；若用户配置过自定义内页文字色，这里补刷一次
+         * （启动时原本由 applyColors() 统一刷，新页晚于它创建）。 */
+        int pageTxt = Palette.pageTxt();
+        if (pageTxt != Palette.TX) Ui.retintText(p, Palette.TX, pageTxt);
+        Ui.retintCards(p, Palette.card(), Palette.cardBd());
         if (toast != null) toast.bringToFront();
+        return p;
     }
 
     /**
@@ -988,10 +1138,17 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         hub.logPublic("NAV_UI", index < 0 ? "显示主页" : "主页被内页遮挡，内页=" + index);
         /* 快捷面板只属于首页：进内页/回首页都收起，scrim 不残留挡触摸 */
         if (quickPanel != null && quickPanel.isShowing()) quickPanel.dismiss();
+        /* P1-8：内页惰性构造，首次打开才创建。 */
+        if (index >= 0) ensurePage(index);
         for (int i = 0; i < pages.length; i++) {
-            pages[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
+            if (pages[i] != null) pages[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
         }
         home.setVisibility(index < 0 ? View.VISIBLE : View.GONE);
+        /* P1-9：内页自带整屏 scrim，壁纸层无需再参与绘制；用 INVISIBLE 保留布局尺寸
+         * （极简页毛玻璃抓图依赖 WallpaperView 有效宽高，不能 GONE）。 */
+        if (wallpaper != null) {
+            wallpaper.setVisibility(index < 0 ? View.VISIBLE : View.INVISIBLE);
+        }
         if (index < 0) home.refreshHomeLock();
         updateWallpaperPlayback();
         updateDockVisibility();
@@ -1415,13 +1572,14 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         if (timeMs == 0L) {
             home.updateClock(hhmm, "正在校时", "");
         } else {
-            Calendar c = Calendar.getInstance();
-            c.setTimeInMillis(timeMs);
-            hhmm = pad(c.get(Calendar.HOUR_OF_DAY)) + ":" + pad(c.get(Calendar.MINUTE));
-            home.updateClock(hhmm, dateOnlyOf(c), weekOf(c));
+            clockCal.setTimeInMillis(timeMs);
+            hhmm = pad(clockCal.get(Calendar.HOUR_OF_DAY)) + ":" + pad(clockCal.get(Calendar.MINUTE));
+            home.updateClock(hhmm, dateOnlyOf(clockCal), weekOf(clockCal));
         }
+        /* P1-11：Page.setClock 目前是空实现且内页无时钟，原循环每秒对 4 个 GONE 页调用属白费，
+         * 保留可见性判断仅作将来内页时钟的挂点。 */
         for (Page p : pages) {
-            if (p != null) p.setClock(hhmm);
+            if (p != null && p.getVisibility() == View.VISIBLE) p.setClock(hhmm);
         }
     }
 
@@ -1499,16 +1657,20 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
             if (home != null) home.refreshMinimTheme();
         }
 
+        Bitmap replacedDay = null, replacedNight = null;
+        if (!reload && (night ? nightBmp : dayBmp) == null) reload = true;  // 释放过的槽按需重新解码
         if (reload) {
             String wantDay = wallpaperImagePath(false);
             String wantNight = wallpaperImagePath(true);
             if (!wantDay.equals(loadedDayPath)) {
-                loadedDayPath = wantDay;
+                replacedDay = dayBmp;
                 dayBmp = decode(wantDay);
+                loadedDayPath = wantDay;
             }
             if (!wantNight.equals(loadedNightPath)) {
-                loadedNightPath = wantNight;
+                replacedNight = nightBmp;
                 nightBmp = decode(wantNight);
+                loadedNightPath = wantNight;
             }
         }
 
@@ -1528,6 +1690,9 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         } else {
             wallpaper.setPreset(preset);
         }
+        /* P1-7：旧壁纸已不再被 WallpaperView 引用，立刻回收释放 native 内存。 */
+        recycleIfUnused(replacedDay, dayBmp, nightBmp);
+        recycleIfUnused(replacedNight, dayBmp, nightBmp);
 
         /* v2.6.1：亮度采样必须放在解码**之后**（位图 null 时会永远按"暗壁纸"判）。 */
         applyTopLuma(hasCustom ? topBandV(custom) : 0);
@@ -1558,9 +1723,17 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
             while (o.outWidth / (s * 2) >= 1920) s *= 2;
             BitmapFactory.Options o2 = new BitmapFactory.Options();
             o2.inSampleSize = s;
+            /* P2：壁纸是不透明照片，RGB_565 省一半 native 内存（1920×1080 约 8.3MB → 4.1MB）。 */
+            o2.inPreferredConfig = Bitmap.Config.RGB_565;
             return BitmapFactory.decodeFile(path, o2);
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    private static void recycleIfUnused(Bitmap b, Bitmap keepA, Bitmap keepB) {
+        if (b != null && b != keepA && b != keepB && !b.isRecycled()) {
+            b.recycle();
         }
     }
 

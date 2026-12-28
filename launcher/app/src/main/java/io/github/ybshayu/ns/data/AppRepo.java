@@ -66,9 +66,28 @@ public final class AppRepo {
      * 容量必须大于应用总数——小于的话，加载完后面的会把前面的挤掉，
      * 而列表从头显示，前几个就永远是占位符（60 时就踩过这个坑）。
      */
-    private static final int ICON_CACHE_MAX = 200;
+    /**
+     * P2：图标缓存按「字节」限容（原按 200 条计，图标大小不一，常驻可达 10~30MB）。
+     * 8MB 足够覆盖 3GB 车机上全部应用的图标，同时在低内存时自动回收旧条目。
+     */
+    private static final int ICON_CACHE_BYTES = 8 * 1024 * 1024;
     private static final LruCache<String, Drawable> ICON_CACHE =
-            new LruCache<String, Drawable>(ICON_CACHE_MAX);
+            new LruCache<String, Drawable>(ICON_CACHE_BYTES) {
+                @Override
+                protected int sizeOf(String key, Drawable value) {
+                    if (value instanceof android.graphics.drawable.BitmapDrawable) {
+                        android.graphics.Bitmap b =
+                                ((android.graphics.drawable.BitmapDrawable) value).getBitmap();
+                        if (b != null) return Math.max(1, b.getByteCount());
+                    }
+                    return 64 * 1024;   // 非位图图标（极少）按 64KB 估算
+                }
+            };
+
+    /** P0-4/P2：内存紧张时丢弃图标缓存（下次使用会按需重新加载）。 */
+    public static void trimMemory() {
+        ICON_CACHE.evictAll();
+    }
 
     private final Context ctx;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -137,6 +156,11 @@ public final class AppRepo {
         } catch (Throwable ignored) {
         }
         pkgWatcher = null;
+        /* P1-14：Activity 每次重建都会新建 AppRepo，旧实例的图标线程必须回收。 */
+        try {
+            iconPool.shutdownNow();
+        } catch (Throwable ignored) {
+        }
     }
 
     public void addListener(Listener l) {
@@ -228,35 +252,39 @@ public final class AppRepo {
 
     private void requestIcon(final String pkg) {
         if (!iconRequested.add(pkg)) return;
-        iconPool.execute(new Runnable() {
-            public void run() {
-                Drawable d = null;
-                try {
-                    PackageManager pm = ctx.getPackageManager();
-                    Intent i = pm.getLaunchIntentForPackage(pkg);
-                    if (i != null) {
-                        ResolveInfo ri = pm.resolveActivity(i, 0);
-                        if (ri != null) d = ri.loadIcon(pm);
-                    }
-                    if (d == null) d = pm.getApplicationIcon(pkg);
-                } catch (Throwable ignored) {
-                }
-                boolean loaded = d != null;
-                if (loaded) ICON_CACHE.put(pkg, d);
-                /* v1.9.30：加载结束后一定要从“请求中”集合移除。
-                 * 原来成功时不移除，图标一旦被 LRU 淘汰，iconOf 再也不会重新请求，
-                 * 该应用就会永久显示占位图。失败时不发通知，避免“失败→重建→再请求”
-                 * 的无限循环；UI 侧还有有限次重试。 */
-                iconRequested.remove(pkg);
-                if (loaded) {
-                    main.post(new Runnable() {
-                        public void run() {
-                            scheduleIconNotify();
+        try {
+            iconPool.execute(new Runnable() {
+                public void run() {
+                    Drawable d = null;
+                    try {
+                        PackageManager pm = ctx.getPackageManager();
+                        Intent i = pm.getLaunchIntentForPackage(pkg);
+                        if (i != null) {
+                            ResolveInfo ri = pm.resolveActivity(i, 0);
+                            if (ri != null) d = ri.loadIcon(pm);
                         }
-                    });
+                        if (d == null) d = pm.getApplicationIcon(pkg);
+                    } catch (Throwable ignored) {
+                    }
+                    boolean loaded = d != null;
+                    if (loaded) ICON_CACHE.put(pkg, d);
+                    /* v1.9.30：加载结束后一定要从“请求中”集合移除。
+                     * 原来成功时不移除，图标一旦被 LRU 淘汰，iconOf 再也不会重新请求，
+                     * 该应用就会永久显示占位图。失败时不发通知，避免“失败→重建→再请求”
+                     * 的无限循环；UI 侧还有有限次重试。 */
+                    iconRequested.remove(pkg);
+                    if (loaded) {
+                        main.post(new Runnable() {
+                            public void run() {
+                                scheduleIconNotify();
+                            }
+                        });
+                    }
                 }
-            }
-        });
+            });
+        } catch (Throwable rejected) {
+            iconRequested.remove(pkg);   // 线程池已回收（Activity 正在销毁）
+        }
     }
 
     private void scheduleIconNotify() {

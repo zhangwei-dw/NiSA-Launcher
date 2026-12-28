@@ -53,7 +53,8 @@ public final class Ui {
         if (t == null) return;
         if (s == null) s = "";
         CharSequence old = t.getText();
-        if (old == null || !s.toString().contentEquals(old)) t.setText(s);
+        /* P1-11：原为 s.toString().contentEquals(old)，每次调用都复制一份字符串。 */
+        if (old == null || !android.text.TextUtils.equals(s, old)) t.setText(s);
     }
 
     /**
