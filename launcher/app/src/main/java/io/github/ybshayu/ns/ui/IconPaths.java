@@ -162,6 +162,9 @@ public final class IconPaths {
     public static final String PLUS = "M12 5v14M5 12h14";
     /** 垃圾桶（卸载用）。 */
     public static final String TRASH = "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6";
+    /** v1.1.7：禁用（禁止圆圈）/ 启用（圆圈对勾）。 */
+    public static final String DISABLE = circle(12f, 12f, 8.8f) + "M5.8 5.8l12.4 12.4";
+    public static final String ENABLE = circle(12f, 12f, 8.8f) + "M7.8 12.4l2.8 2.8 5.8-6.2";
     /** 图钉（固定到 Dock）。 */
     public static final String PIN = "M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6ZM12 14v7";
     public static final String CHECK = "M4.5 12.5l5 5 10-11";

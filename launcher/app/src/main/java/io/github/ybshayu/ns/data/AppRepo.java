@@ -40,13 +40,20 @@ public final class AppRepo {
         public final String iconPath; // 规范 §12 的线条图标；未收录为 null
         /** 应用页分类用：系统预装 = PackageManager 的 FLAG_SYSTEM（商店更新过仍是 true）。 */
         public final boolean system;
+        /** v1.1.7：APK 在系统中是否处于启用状态（被 pm disable / 停用后为 false）。 */
+        public final boolean enabled;
 
         Entry(String label, String pkg, String desc, String iconPath, boolean system) {
+            this(label, pkg, desc, iconPath, system, true);
+        }
+
+        Entry(String label, String pkg, String desc, String iconPath, boolean system, boolean enabled) {
             this.label = label;
             this.pkg = pkg;
             this.desc = desc;
             this.iconPath = iconPath;
             this.system = system;
+            this.enabled = enabled;
         }
 
         /** 是否是我们认识的核心应用（有规范 §12 的图标与描述）。 */
@@ -92,6 +99,8 @@ public final class AppRepo {
     private final Context ctx;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<Entry> apps = new ArrayList<Entry>();
+    /** v1.1.7：含已禁用 APK 的全量列表（仅供应用列表页展示与恢复用；apps() 只含启用中的应用）。 */
+    private final List<Entry> allApps = new ArrayList<Entry>();
     private final List<Listener> listeners = new ArrayList<Listener>();
     private final Set<String> iconRequested = Collections.synchronizedSet(new HashSet<String>());
     private final ExecutorService iconPool = Executors.newSingleThreadExecutor(new ThreadFactory() {
@@ -126,7 +135,8 @@ public final class AppRepo {
                 String a = intent.getAction();
                 if (Intent.ACTION_PACKAGE_ADDED.equals(a)
                         || Intent.ACTION_PACKAGE_REMOVED.equals(a)
-                        || Intent.ACTION_PACKAGE_REPLACED.equals(a)) {
+                        || Intent.ACTION_PACKAGE_REPLACED.equals(a)
+                        || Intent.ACTION_PACKAGE_CHANGED.equals(a)) {
                     main.post(new Runnable() {
                         public void run() {
                             reload();
@@ -140,6 +150,7 @@ public final class AppRepo {
         f.addAction(Intent.ACTION_PACKAGE_ADDED);
         f.addAction(Intent.ACTION_PACKAGE_REPLACED);
         f.addAction(Intent.ACTION_PACKAGE_REMOVED);
+        f.addAction(Intent.ACTION_PACKAGE_CHANGED);
         f.addDataScheme("package");   // 不加这个收不到这三个广播
         try {
             ctx.registerReceiver(pkgWatcher, f);
@@ -186,39 +197,55 @@ public final class AppRepo {
         return apps;
     }
 
+    /** v1.1.7：含已禁用 APK 的快照列表（应用列表页专用，用于在列表里恢复已禁用应用）。 */
+    public List<Entry> allWithDisabled() {
+        synchronized (apps) {
+            return new ArrayList<Entry>(allApps);
+        }
+    }
+
     /** 重新查询 PackageManager 并重建列表。 */
     public void reload() {
         List<Entry> out = new ArrayList<Entry>();
+        List<Entry> all = new ArrayList<Entry>();
         try {
             Intent mainIntent = new Intent(Intent.ACTION_MAIN, null);
             mainIntent.addCategory(Intent.CATEGORY_LAUNCHER);
             PackageManager pm = ctx.getPackageManager();
-            List<ResolveInfo> ris = pm.queryIntentActivities(mainIntent, 0);
+            /* v1.1.7：加 GET_DISABLED_COMPONENTS（0x200）把已禁用 APK 也查出来，
+             * 否则禁用后从列表里彻底消失、无法再恢复。*/
+            List<ResolveInfo> ris = pm.queryIntentActivities(mainIntent, 512);
+            Set<String> seen = new HashSet<String>();
             for (ResolveInfo ri : ris) {
+                if (ri.activityInfo == null) continue;
                 String pkg = ri.activityInfo.packageName;
-                if (pkg == null) continue;
-                if (pkg.equals(ctx.getPackageName())) continue;   // 排除桌面自己
+                if (pkg == null || !seen.add(pkg)) continue;
+                if (pkg.equals(ctx.getPackageName())) continue;   // 排除桌面自己，防误禁用后打不开
+                boolean en = isAppEnabled(pm, pkg);
                 String label = String.valueOf(ri.loadLabel(pm));
                 Apps.App meta = Apps.byPkg(pkg);
-                boolean sys = ri.activityInfo != null
-                        && ri.activityInfo.applicationInfo != null
+                boolean sys = (ri.activityInfo.applicationInfo != null
                         && (ri.activityInfo.applicationInfo.flags
-                            & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0;
+                            & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0);
                 Entry e = new Entry(
                         meta != null && meta.name.length() > 0 ? meta.name : label,
                         pkg,
                         meta != null ? meta.desc : "",
                         meta != null ? meta.icon : null,
-                        sys);
-                out.add(e);
+                        sys, en);
+                all.add(e);
+                if (en) out.add(e);   // 已禁用应用不进 apps()，首页/Dock/快捷面板不再提供启动
             }
         } catch (Throwable ignored) {
         }
 
         sort(out);
+        sort(all);
         synchronized (apps) {
             apps.clear();
             apps.addAll(out);
+            allApps.clear();
+            allApps.addAll(all);
         }
     }
 
@@ -291,6 +318,103 @@ public final class AppRepo {
         if (iconNotifyPending) return;
         iconNotifyPending = true;
         main.postDelayed(iconNotify, 250);
+    }
+
+    /* ---------- v1.1.7：禁用 / 启用 APK ---------- */
+
+    /** 应用包整体是否启用（综合 enabledSetting 与 ApplicationInfo.enabled 两个来源）。 */
+    public static boolean isAppEnabled(PackageManager pm, String pkg) {
+        try {
+            android.content.pm.ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+            int st = pm.getApplicationEnabledSetting(pkg);
+            if (st == PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                    || st == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER) {
+                return false;
+            }
+            return ai != null && ai.enabled;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    public static boolean isAppEnabled(Context c, String pkg) {
+        return isAppEnabled(c.getPackageManager(), pkg);
+    }
+
+    /**
+     * 禁用（disable=true）或启用（disable=false）一个 APK。
+     *
+     * <p>顺序：root `su -c pm disable/enable` → `PackageManager.setApplicationEnabledSetting`。
+     * 无论哪条路都以系统真实启用状态（{@link #isAppEnabled}）翻转作为成功判据——
+     * 车机上 su 限制严格时退出码不可靠，不能只看 exitValue。
+     */
+    public static boolean setAppDisabled(Context c, String pkg, boolean disable) {
+        if (pkg == null || pkg.equals(c.getPackageName())) return false;
+        boolean targetEnabled = !disable;
+        if (isAppEnabled(c, pkg) == targetEnabled) return true;
+
+        runRootShell((disable ? "pm disable " : "pm enable ") + pkg);
+        if (isAppEnabled(c, pkg) == targetEnabled) return true;
+
+        try {
+            c.getPackageManager().setApplicationEnabledSetting(pkg,
+                    disable ? PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                            : PackageManager.COMPONENT_ENABLED_STATE_ENABLED, 0);
+        } catch (Throwable ignored) {
+            // 无 CHANGE_COMPONENT_ENABLED_STATE 权限时抛 SecurityException，走调用方降级
+        }
+        return isAppEnabled(c, pkg) == targetEnabled;
+    }
+
+    /** 执行 su 命令并等待最多 4 秒；排空 stdout/stderr 防子进程阻塞。 */
+    private static void runRootShell(String shellCmd) {
+        Process p = null;
+        try {
+            p = Runtime.getRuntime().exec(new String[]{"su", "-c", shellCmd});
+            drainQuiet(p.getInputStream());
+            drainQuiet(p.getErrorStream());
+            long deadline = SystemClock.uptimeMillis() + 4000;
+            while (SystemClock.uptimeMillis() < deadline) {
+                try {
+                    p.exitValue();
+                    return;
+                } catch (IllegalThreadStateException running) {
+                    try {
+                        Thread.sleep(80);
+                    } catch (InterruptedException ie) {
+                        return;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (p != null) {
+                try { p.destroy(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static void drainQuiet(final java.io.InputStream is) {
+        if (is == null) return;
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                try {
+                    byte[] buf = new byte[512];
+                    while (is.read(buf) >= 0) { /* 丢弃 */ }
+                } catch (Throwable ignored) {
+                }
+            }
+        }, "su-drain");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** 无 root 降级：打开系统应用详情页（系统应用在详情页里可「停用/启用」）。 */
+    public static void openAppDetails(Context c, String pkg) {
+        Intent it = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.parse("package:" + pkg));
+        it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        c.startActivity(it);
     }
 
     /* ---------- 卸载 ---------- */

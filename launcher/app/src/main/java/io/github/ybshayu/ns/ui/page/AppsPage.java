@@ -35,7 +35,7 @@ import java.util.List;
  *
  * - 应用清单来自 PackageManager 动态查询（装了什么显示什么），规范 §12 的 17 个只决定排序与图标语义
  * - 安装/卸载/更新广播实时同步列表
- * - 点按打开；**长按弹出内嵌卸载按钮**（root 静默卸载，无 root 降级到系统卸载页）
+ * - 点按打开；**长按弹出操作菜单**（设为常用 / 禁用 APK / 卸载；已禁用的应用点一下即可启用）
  * - 顶部搜索框真过滤
  */
 public class AppsPage extends Page implements AppRepo.Listener {
@@ -90,7 +90,7 @@ public class AppsPage extends Page implements AppRepo.Listener {
     }
 
     public AppsPage(Context c, AppRepo repo, Prefs prefs) {
-        super(c, "应用", "点按打开 · 长按卸载");
+        super(c, "应用", "点按打开 · 长按禁用/卸载");
         this.repo = repo;
         this.prefs = prefs;
 
@@ -216,7 +216,9 @@ public class AppsPage extends Page implements AppRepo.Listener {
         grid.removeAllViews();
         Context c = getContext();
 
-        List<AppRepo.Entry> all = repo.apps();
+        List<AppRepo.Entry> all = repo.allWithDisabled();
+        int disabledCnt = 0;
+        for (AppRepo.Entry e : all) if (!e.enabled) disabledCnt++;
         /* P3-16：先滤掉隐藏的，再按用户保存的顺序排。 */
         List<String> hidden = prefs != null ? prefs.getHiddenApps() : new ArrayList<String>();
         List<AppRepo.Entry> visible = new ArrayList<AppRepo.Entry>();
@@ -240,12 +242,15 @@ public class AppsPage extends Page implements AppRepo.Listener {
         }
 
         /* v1.0.2 第 2 项：副标带上当前分类（隐藏数对"全部"才有意义，分类下省略）。 */
+        StringBuilder chipSb = new StringBuilder();
         if (category == 0 && hidden.size() > 0) {
-            setChip("共 " + visible.size() + " 个应用 · 已隐藏 " + hidden.size() + " 个");
+            chipSb.append("共 ").append(visible.size()).append(" 个应用 · 已隐藏 ").append(hidden.size()).append(" 个");
         } else {
-            setChip((category == 1 ? "用户应用 " : category == 2 ? "系统应用 " : "")
-                    + "共 " + visible.size() + " 个 · 点按打开 · 长按卸载");
+            chipSb.append(category == 1 ? "用户应用 " : category == 2 ? "系统应用 " : "")
+                    .append("共 ").append(visible.size()).append(" 个 · 点按打开 · 长按禁用/卸载");
         }
+        if (disabledCnt > 0) chipSb.append(" · 已禁用 ").append(disabledCnt);
+        setChip(chipSb.toString());
         updateArrangeBar();
         if (shown.isEmpty()) {
             String msg;
@@ -290,8 +295,9 @@ public class AppsPage extends Page implements AppRepo.Listener {
         /* 编辑模式：全部加浅描边表示"可操作"；已选中的那个换蓝色实描边。 */
         boolean sel = arrangeMode && e.pkg.equals(selectedPkg);
         tile.setBackground(Ui.glass(18f,
-                sel ? 0x552E6BF0 : Palette.card(),
-                sel ? 0xFF2E6BF0 : (arrangeMode ? 0x66FFFFFF : Palette.cardBd())));
+                !e.enabled ? 0x141B2230 : (sel ? 0x552E6BF0 : Palette.card()),
+                sel ? 0xFF2E6BF0 : (!e.enabled ? 0x66F59E0B
+                        : (arrangeMode ? 0x66FFFFFF : Palette.cardBd()))));
         tile.setPadding(8, 16, 8, 16);
 
         LinearLayout col = Ui.col(c);
@@ -313,17 +319,20 @@ public class AppsPage extends Page implements AppRepo.Listener {
                     34, Palette.TX);
             iconWrap.addView(iv, Ui.flGravity(34, 34, Gravity.CENTER));
         }
+        if (!e.enabled) iconWrap.setAlpha(0.38f);
         col.addView(iconWrap, Ui.lp(50, 50));
 
         TextView n = Ui.text(c, e.label, 13, Palette.TX, true);
+        if (!e.enabled) n.setAlpha(0.5f);
         n.setSingleLine(true);
         n.setEllipsize(android.text.TextUtils.TruncateAt.END);
         n.setGravity(Gravity.CENTER);
         col.addView(n, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 8, 0, 0));
 
-        TextView d = Ui.text(c, e.desc != null && e.desc.length() > 0 ? e.desc : shortPkg(e.pkg),
-                11, Palette.TX, false);
-        d.setAlpha(0.45f);
+        TextView d = Ui.text(c, !e.enabled ? "已禁用 · 点击启用"
+                        : (e.desc != null && e.desc.length() > 0 ? e.desc : shortPkg(e.pkg)),
+                11, e.enabled ? Palette.TX : 0xFFFBBF24, !e.enabled);
+        d.setAlpha(e.enabled ? 0.45f : 0.9f);
         d.setGravity(Gravity.CENTER);
         d.setSingleLine(true);
         d.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -346,6 +355,10 @@ public class AppsPage extends Page implements AppRepo.Listener {
             public void onClick(View v) {
                 if (arrangeMode) {
                     onTileClick(e.pkg);
+                    return;
+                }
+                if (!e.enabled) {
+                    performToggleDisabled(e, false);
                     return;
                 }
                 if (listener != null) listener.onApp(e.pkg, e.label);
@@ -395,7 +408,29 @@ public class AppsPage extends Page implements AppRepo.Listener {
                 if (listener != null) listener.onFavChanged();
             }
         });
-        bar.addView(favBtn, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, 10, 0));
+        if (e.enabled) {
+            bar.addView(favBtn, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, 10, 0));
+
+            /* v1.1.7：「禁用」APK（系统级 pm disable，停用后不在桌面启动；可在应用列表恢复） */
+            LinearLayout disBtn = menuBtn(c, IconPaths.DISABLE, "禁用", 0xE5B45309, 0xFFFFFFFF);
+            disBtn.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    dismissUninstallOverlay();
+                    performToggleDisabled(e, true);
+                }
+            });
+            bar.addView(disBtn, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, 10, 0));
+        } else {
+            /* 已禁用的应用：提供「启用」 */
+            LinearLayout enBtn = menuBtn(c, IconPaths.ENABLE, "启用应用", 0xE516A34A, 0xFFFFFFFF);
+            enBtn.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    dismissUninstallOverlay();
+                    performToggleDisabled(e, false);
+                }
+            });
+            bar.addView(enBtn, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 0, 0, 0, 10, 0));
+        }
 
         /* 「卸载」 */
         LinearLayout delBtn = menuBtn(c, IconPaths.TRASH, "卸载", 0xE5B3261E, 0xFFFFFFFF);
@@ -426,7 +461,7 @@ public class AppsPage extends Page implements AppRepo.Listener {
                 dismissUninstallOverlay();
             }
         };
-        main.postDelayed(uninstallAutoHide, 5000);   // 5 秒无操作自动消失
+        main.postDelayed(uninstallAutoHide, 10000);  // v1.1.7：5s → 10s，三个操作按钮留足阅读与点击时间
     }
 
     /** 浮层里的一个按钮：图标 + 文字，圆角实底。 */
@@ -473,6 +508,40 @@ public class AppsPage extends Page implements AppRepo.Listener {
                 });
             }
         }, "uninstall").start();
+    }
+
+    /**
+     * v1.1.7：禁用 / 启用 APK。后台执行 pm / API 调用（最多约 4s），主线程刷新列表与首页应用卡。
+     * 无 root 且非系统特权签名时自动降级打开系统「应用详情」页，引导在系统页手动停用/启用。
+     */
+    private void performToggleDisabled(final AppRepo.Entry e, final boolean disable) {
+        if (host != null) host.toast((disable ? "正在禁用 " : "正在启用 ") + e.label + "…");
+        final Context app = getContext().getApplicationContext();
+        new Thread(new Runnable() {
+            public void run() {
+                final boolean ok = AppRepo.setAppDisabled(app, e.pkg, disable);
+                main.post(new Runnable() {
+                    public void run() {
+                        repo.reload();
+                        buildGrid();
+                        if (listener != null) listener.onFavChanged();
+                        if (ok) {
+                            if (host != null) host.toast(disable
+                                    ? "已禁用 " + e.label + "（在应用列表点灰色图标可启用）"
+                                    : "已启用 " + e.label);
+                        } else {
+                            try {
+                                AppRepo.openAppDetails(app, e.pkg);
+                                if (host != null) host.toast("无 root 权限：请在「应用详情」页手动"
+                                        + (disable ? "停用" : "启用"));
+                            } catch (Throwable t) {
+                                if (host != null) host.toast("禁用失败且无 root 权限：" + e.label);
+                            }
+                        }
+                    }
+                });
+            }
+        }, "toggle-app").start();
     }
 
     /* ================= P3-16 排序 / 隐藏 ================= */
@@ -664,7 +733,7 @@ public class AppsPage extends Page implements AppRepo.Listener {
     }
 
     private String labelOf(String pkg) {
-        for (AppRepo.Entry e : repo.apps()) {
+        for (AppRepo.Entry e : repo.allWithDisabled()) {
             if (pkg.equals(e.pkg)) return e.label;
         }
         return pkg;
