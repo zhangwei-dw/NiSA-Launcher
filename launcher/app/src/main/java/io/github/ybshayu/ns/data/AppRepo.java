@@ -344,16 +344,33 @@ public final class AppRepo {
     /**
      * 禁用（disable=true）或启用（disable=false）一个 APK。
      *
-     * <p>顺序：root `su -c pm disable/enable` → `PackageManager.setApplicationEnabledSetting`。
-     * 无论哪条路都以系统真实启用状态（{@link #isAppEnabled}）翻转作为成功判据——
-     * 车机上 su 限制严格时退出码不可靠，不能只看 exitValue。
+     * <p>v2.0.2：**只走 root**（{@code su -c pm disable/enable}），一次 su 里把几种 pm 写法都试
+     * 一遍直到系统启用状态真的翻转，不再回落到「应用详情」页让用户手动点。顺序：
+     * <ol>
+     *   <li>禁用：{@code pm disable <pkg>} → {@code pm disable --user 0 <pkg>}
+     *       → {@code pm disable-user --user 0 <pkg>}；</li>
+     *   <li>启用：{@code pm enable <pkg>} → {@code pm enable --user 0 <pkg>}；</li>
+     *   <li>仍失败再试一次 {@code PackageManager.setApplicationEnabledSetting}（系统签名 /
+     *       特权 ROM 可直接生效，普通签名会 SecurityException，静默跳过）。</li>
+     * </ol>
+     * 无论哪条路都以系统真实启用状态（{@link #isAppEnabled}）翻转作为成功判据 ——
+     * 车机上 su 限制严格时退出码不可靠，不能只看 exitValue。首次调用 su 可能弹授权窗，
+     * 因此给 12 秒等待。
      */
     public static boolean setAppDisabled(Context c, String pkg, boolean disable) {
         if (pkg == null || pkg.equals(c.getPackageName())) return false;
         boolean targetEnabled = !disable;
         if (isAppEnabled(c, pkg) == targetEnabled) return true;
 
-        runRootShell((disable ? "pm disable " : "pm enable ") + pkg);
+        /* 一次 su 里把几种 pm 写法都跑一遍（只触发一次授权窗，避免多次弹窗 / 多次超时），
+         * 拆成多条 su 调用会在未授权时反复弹窗或累计等十几秒。 */
+        String cmd = disable
+                ? "pm disable " + pkg
+                        + "; pm disable --user 0 " + pkg
+                        + "; pm disable-user --user 0 " + pkg
+                : "pm enable " + pkg
+                        + "; pm enable --user 0 " + pkg;
+        RootAccess.exec(cmd, 12000L);
         if (isAppEnabled(c, pkg) == targetEnabled) return true;
 
         try {
@@ -361,52 +378,9 @@ public final class AppRepo {
                     disable ? PackageManager.COMPONENT_ENABLED_STATE_DISABLED
                             : PackageManager.COMPONENT_ENABLED_STATE_ENABLED, 0);
         } catch (Throwable ignored) {
-            // 无 CHANGE_COMPONENT_ENABLED_STATE 权限时抛 SecurityException，走调用方降级
+            // 无 CHANGE_COMPONENT_ENABLED_STATE 权限时抛 SecurityException
         }
         return isAppEnabled(c, pkg) == targetEnabled;
-    }
-
-    /** 执行 su 命令并等待最多 4 秒；排空 stdout/stderr 防子进程阻塞。 */
-    private static void runRootShell(String shellCmd) {
-        Process p = null;
-        try {
-            p = Runtime.getRuntime().exec(new String[]{"su", "-c", shellCmd});
-            drainQuiet(p.getInputStream());
-            drainQuiet(p.getErrorStream());
-            long deadline = SystemClock.uptimeMillis() + 4000;
-            while (SystemClock.uptimeMillis() < deadline) {
-                try {
-                    p.exitValue();
-                    return;
-                } catch (IllegalThreadStateException running) {
-                    try {
-                        Thread.sleep(80);
-                    } catch (InterruptedException ie) {
-                        return;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            if (p != null) {
-                try { p.destroy(); } catch (Throwable ignored) {}
-            }
-        }
-    }
-
-    private static void drainQuiet(final java.io.InputStream is) {
-        if (is == null) return;
-        Thread t = new Thread(new Runnable() {
-            public void run() {
-                try {
-                    byte[] buf = new byte[512];
-                    while (is.read(buf) >= 0) { /* 丢弃 */ }
-                } catch (Throwable ignored) {
-                }
-            }
-        }, "su-drain");
-        t.setDaemon(true);
-        t.start();
     }
 
     /** 无 root 降级：打开系统应用详情页（系统应用在详情页里可「停用/启用」）。 */

@@ -24,6 +24,7 @@ import io.github.ybshayu.ns.ui.IconPaths;
 import io.github.ybshayu.ns.ui.IconView;
 import io.github.ybshayu.ns.ui.Palette;
 import io.github.ybshayu.ns.ui.Ui;
+import io.github.ybshayu.ns.ui.dash.DashTokens;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -37,6 +38,13 @@ import java.util.List;
  * - 安装/卸载/更新广播实时同步列表
  * - 点按打开；**长按弹出操作菜单**（设为常用 / 禁用 APK / 卸载；已禁用的应用点一下即可启用）
  * - 顶部搜索框真过滤
+ *
+ * <p>2.0.0 换皮（§5.9）：卡片圆角 / 玻璃底 / 字阶改走 {@link DashTokens}（夜 / 昼两套极性）——
+ * 卡片 24、内块 18、芯片 14；卡名 15 / 副标 11；底 = tile() + line()。**只换样式**：
+ * 排序、隐藏、长按禁用 / 启用、搜索、场景助手内置瓦片与覆盖层等业务分支一行未动。
+ *
+ * <p>浮层（长按菜单 / 已隐藏 / 场景助手）仍是深色遮罩 + {@code Palette} 浅字（与 SettingsPage
+ * 同一口径）：它们是压暗全屏的模态，不是昼夜翻转的卡片面。
  */
 public class AppsPage extends Page implements AppRepo.Listener {
 
@@ -79,6 +87,16 @@ public class AppsPage extends Page implements AppRepo.Listener {
     private TextView arrangeFab;
     /** 「已隐藏」全屏浮层。 */
     private View hiddenOverlay;
+    /** 2.0.0：内置「场景助手」入口打开后压在这里的浮层（§5.9 方案①：入口从设置挪到应用抽屉）。 */
+    private View scenarioOverlay;
+    /**
+     * 上次绘制用的昼夜极性（{@link DashTokens#night()}）。
+     *
+     * <p>换皮后页面颜色是构造期写死的（令牌是函数式配色，取一次就固化进 GradientDrawable），
+     * 而内页实例是缓存复用的：车灯 / 壁纸模式翻夜昼后回到本页会停在旧极性。所以回页时对一次
+     * 极性，变了就按新令牌整页重画（见 {@link #refreshPolarity()}）。
+     */
+    private Boolean paintedNight;
 
     /** 视口底边渐隐：还有内容可滚就显示，滚到底就淡出。 */
     private void updateFade() {
@@ -144,6 +162,28 @@ public class AppsPage extends Page implements AppRepo.Listener {
         buildArrangeBar();
         buildArrangeFab();
         buildCategoryRow();
+        paintedNight = Boolean.valueOf(DashTokens.night());
+    }
+
+    /* ---------- 2.0.0 换皮：昼夜极性对齐（只重画，不动业务） ---------- */
+
+    @Override
+    protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (visibility == VISIBLE && grid != null) refreshPolarity();
+    }
+
+    /**
+     * 回页时对一次极性：{@link DashTokens#night()} 与上次绘制不同 → 按新令牌整页重画
+     * （芯片底色 / 编辑胶囊 / 网格卡片）。极性没变则直接返回，不重建任何 View。
+     */
+    private void refreshPolarity() {
+        boolean night = DashTokens.night();
+        if (paintedNight != null && paintedNight.booleanValue() == night) return;
+        paintedNight = Boolean.valueOf(night);
+        paintCategoryChips();
+        updateArrangeFab();
+        buildGrid();
     }
 
     /* ---------- v1.0.2 第 2 项：分类行（全部/用户应用/系统应用） ---------- */
@@ -155,7 +195,7 @@ public class AppsPage extends Page implements AppRepo.Listener {
         String[] names = {"全部", "用户应用", "系统应用"};
         for (int i = 0; i < names.length; i++) {
             final int idx = i;
-            TextView chip = Ui.text(c, names[i], 14, Palette.TX, true);
+            TextView chip = Ui.text(c, names[i], DashTokens.T_SUB, DashTokens.tx(), true);
             chip.setTag("cat" + i);
             chip.setPadding(20, 9, 20, 9);
             chip.setOnClickListener(new OnClickListener() {
@@ -175,15 +215,20 @@ public class AppsPage extends Page implements AppRepo.Listener {
         paintCategoryChips();
     }
 
-    /** 选中芯片高亮（与 arrangeFab 同款玻璃底语言）。 */
+    /** 选中芯片高亮（2.0.0 换皮：芯片圆角 14；选中 acc 实底 + 白字，未选 tile 底 + line 描边）。 */
     private void paintCategoryChips() {
         for (int i = 0; i < 3; i++) {
             View v = findViewWithTag("cat" + i);
             if (v == null) continue;
             boolean on = category == i;
-            v.setBackground(Ui.glass(15f, on ? 0xFF2E6BF0 : 0x1FFFFFFF,
-                    on ? 0x802E6BF0 : 0x33FFFFFF));
-            v.setAlpha(on ? 1f : 0.75f);
+            /* 芯片直接压在页面深色遮罩上，所以用 tile()（昼 = 白玻璃）而不是 tile2()，
+             * 否则白昼极性下是"深字压深底"。 */
+            v.setBackground(Ui.glass(DashTokens.R_CHIP,
+                    on ? DashTokens.acc() : DashTokens.tile(),
+                    on ? DashTokens.acc() : DashTokens.line()));
+            if (v instanceof TextView) {
+                ((TextView) v).setTextColor(on ? 0xFFFFFFFF : DashTokens.tx2());
+            }
         }
     }
 
@@ -191,8 +236,18 @@ public class AppsPage extends Page implements AppRepo.Listener {
         listener = l;
     }
 
-    /** 页面离开时收起卸载浮层（防误长按跨页残留）。 */
+    /**
+     * 页面离开时收起浮层（防误长按跨页残留）。
+     *
+     * <p>2.0.0：从设置页挪过来的「场景助手」入口也开在这里，一起收（HomeActivity 切页时会调本方法）。
+     */
     public void dismissUninstallOverlay() {
+        dismissUninstallOnly();
+        closeScenarioOverlay();
+    }
+
+    /** 只收卸载确认浮层（网格刷新时用，不要连带关掉正在看的场景助手）。 */
+    private void dismissUninstallOnly() {
         if (uninstallAutoHide != null) {
             main.removeCallbacks(uninstallAutoHide);
             uninstallAutoHide = null;
@@ -204,6 +259,88 @@ public class AppsPage extends Page implements AppRepo.Listener {
         }
     }
 
+    /* ---------- 2.0.0：内置「场景助手」入口（§5.9 默认方案①） ----------
+     * 设置页按 §5.10 删掉入口后，ScenarioPage 与 6 个场景开关的 Prefs 值照旧生效，
+     * 只是司机没地方改了。这里在应用抽屉里给一个内置瓦片（不是应用包，不参与排序 / 隐藏 /
+     * 长按卸载；编辑模式下不显示，免得跟换位逻辑打架）。
+     * 点开把 ScenarioPage 压在本页上面 + 一个「‹ 返回应用列表」胶囊，返回路径清晰。 */
+
+    private View scenarioItem(Context c) {
+        FrameLayout tile = Ui.frame(c);
+        tile.setTag(Ui.TAG_CARD);
+        tile.setBackground(DashTokens.cardBg(DashTokens.R_CARD));
+        tile.setPadding(8, 16, 8, 16);
+
+        LinearLayout col = Ui.col(c);
+        col.setGravity(Gravity.CENTER);
+        tile.addView(col, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        FrameLayout iconWrap = Ui.frame(c);
+        iconWrap.setBackground(DashTokens.innerBg(DashTokens.R_INNER));
+        IconView iv = Ui.icon(c, IconPaths.FLAG2, 34, DashTokens.tx());
+        iconWrap.addView(iv, Ui.flGravity(34, 34, Gravity.CENTER));
+        col.addView(iconWrap, Ui.lp(50, 50));
+
+        TextView n = Ui.text(c, "场景助手", DashTokens.T_BODY, DashTokens.tx(), true);
+        n.setSingleLine(true);
+        n.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        n.setGravity(Gravity.CENTER);
+        col.addView(n, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 8, 0, 0));
+
+        TextView d = Ui.text(c, "上车欢迎 · 下班回家…", DashTokens.T_MICRO, DashTokens.tx3(), false);
+        d.setGravity(Gravity.CENTER);
+        d.setSingleLine(true);
+        d.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(d, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0, 0, 3, 0, 0));
+
+        tile.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                openScenarioOverlay();
+            }
+        });
+        return tile;
+    }
+
+    /** 打开内置「场景助手」（ScenarioPage 原样复用，只加一层返回胶囊）。 */
+    private void openScenarioOverlay() {
+        if (scenarioOverlay != null) return;
+        Context c = getContext();
+        FrameLayout box = Ui.frame(c);
+        box.setBackgroundColor(0xF705070A);   // 盖住下面的应用网格，避免两页文字叠在一起
+        box.setClickable(true);
+
+        ScenarioPage sp = new ScenarioPage(c);
+        if (prefs != null) sp.bind(prefs);
+        box.addView(sp, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        TextView back = Ui.text(c, "‹ 返回应用列表", 14, Palette.TX, false);
+        back.setBackground(Ui.glass(DashTokens.R_CHIP, 0x260C0F14, 0x33FFFFFF));
+        back.setPadding(16, 8, 16, 8);
+        back.setClickable(true);
+        back.setFocusable(true);
+        back.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                closeScenarioOverlay();
+            }
+        });
+        box.addView(back, Ui.flpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.START, 30, 76, 0, 0));
+
+        addView(box, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        box.bringToFront();
+        scenarioOverlay = box;
+    }
+
+    private void closeScenarioOverlay() {
+        if (scenarioOverlay == null) return;
+        ViewGroup p = (ViewGroup) scenarioOverlay.getParent();
+        if (p != null) p.removeView(scenarioOverlay);
+        scenarioOverlay = null;
+    }
+
     @Override
     public void onAppsChanged() {
         buildGrid();
@@ -212,7 +349,7 @@ public class AppsPage extends Page implements AppRepo.Listener {
     /* ---------- 网格 ---------- */
 
     private void buildGrid() {
-        dismissUninstallOverlay();   // 任何刷新都清掉浮层
+        dismissUninstallOnly();   // 任何刷新都清掉卸载浮层（不连带关掉正在看的场景助手）
         grid.removeAllViews();
         Context c = getContext();
 
@@ -252,7 +389,10 @@ public class AppsPage extends Page implements AppRepo.Listener {
         if (disabledCnt > 0) chipSb.append(" · 已禁用 ").append(disabledCnt);
         setChip(chipSb.toString());
         updateArrangeBar();
-        if (shown.isEmpty()) {
+        /* 2.0.0：应用抽屉里追一个内置「场景助手」瓦片（§5.9 方案①）。它不是一个应用包：
+         * 编辑（排序）模式下不显示、不参与排序 / 隐藏 / 长按卸载；搜索或系统应用分类下也不出现。 */
+        boolean showScenario = !arrangeMode && f.length() == 0 && category != 2;
+        if (shown.isEmpty() && !showScenario) {
             String msg;
             if (filter.length() > 0) {
                 msg = "没有匹配的应用";
@@ -265,20 +405,25 @@ public class AppsPage extends Page implements AppRepo.Listener {
             } else {
                 msg = "没有找到可启动的应用";
             }
-            TextView empty = Ui.text(c, msg, 14, Palette.TX, false);
-            empty.setAlpha(0.5f);
+            /* 空态文字直接压在页面深色遮罩上 → 用 onWp2()（恒浅色）而不是 tx()：
+             * 白昼极性下 tx() 是深字，压深底会看不见。 */
+            TextView empty = Ui.text(c, msg, DashTokens.T_BODY, DashTokens.onWp2(), false);
             empty.setGravity(Gravity.CENTER);
             grid.addView(empty, Ui.lpm(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
                     0, 0, 60, 0, 0));
             return;
         }
 
-        for (int i = 0; i < shown.size(); i += COLS) {
+        int total = shown.size() + (showScenario ? 1 : 0);
+        for (int i = 0; i < total; i += COLS) {
             LinearLayout row = Ui.row(c);
             for (int j = 0; j < COLS; j++) {
                 int idx = i + j;
                 if (idx < shown.size()) {
                     row.addView(item(c, shown.get(idx)),
+                            Ui.lpm(0, LayoutParams.WRAP_CONTENT, 1f, j == 0 ? 0 : 14, 0, 0, 0));
+                } else if (showScenario && idx == shown.size()) {
+                    row.addView(scenarioItem(c),
                             Ui.lpm(0, LayoutParams.WRAP_CONTENT, 1f, j == 0 ? 0 : 14, 0, 0, 0));
                 } else {
                     row.addView(Ui.spacer(c), Ui.lpm(0, 1, 1f, j == 0 ? 0 : 14, 0, 0, 0));
@@ -292,12 +437,26 @@ public class AppsPage extends Page implements AppRepo.Listener {
     private View item(Context c, final AppRepo.Entry e) {
         FrameLayout tile = Ui.frame(c);
         tile.setTag(Ui.TAG_CARD);
-        /* 编辑模式：全部加浅描边表示"可操作"；已选中的那个换蓝色实描边。 */
+        /* 编辑模式：全部加浅描边表示"可操作"；已选中的那个换蓝色实描边。
+         * 2.0.0 换皮：底 / 描边一律走 DashTokens（夜 tile+line，昼 白玻璃 + 深描边）。 */
         boolean sel = arrangeMode && e.pkg.equals(selectedPkg);
-        tile.setBackground(Ui.glass(18f,
-                !e.enabled ? 0x141B2230 : (sel ? 0x552E6BF0 : Palette.card()),
-                sel ? 0xFF2E6BF0 : (!e.enabled ? 0x66F59E0B
-                        : (arrangeMode ? 0x66FFFFFF : Palette.cardBd()))));
+        int fill;
+        int stroke;
+        if (!e.enabled) {
+            /* 已禁用：卡片压到半透（还是卡形，不至于融进底色），描边走琥珀警示色。 */
+            fill = DashTokens.alpha(DashTokens.tile(), 0x80);
+            stroke = DashTokens.alpha(DashTokens.amb(), 0x99);
+        } else if (sel) {
+            fill = DashTokens.accSoft();
+            stroke = DashTokens.acc();
+        } else if (arrangeMode) {
+            fill = DashTokens.tile();
+            stroke = DashTokens.alpha(DashTokens.acc(), 0x80);
+        } else {
+            fill = DashTokens.tile();
+            stroke = DashTokens.line();
+        }
+        tile.setBackground(Ui.glass(DashTokens.R_CARD, fill, stroke));
         tile.setPadding(8, 16, 8, 16);
 
         LinearLayout col = Ui.col(c);
@@ -307,7 +466,7 @@ public class AppsPage extends Page implements AppRepo.Listener {
 
         /* 图标：系统图标优先，没有则用规范 §12 的线条图标 */
         FrameLayout iconWrap = Ui.frame(c);
-        iconWrap.setBackground(Ui.glass(14f, 0x1FFFFFFF, 0x14FFFFFF));
+        iconWrap.setBackground(DashTokens.innerBg(DashTokens.R_INNER));
         Drawable sysIcon = repo.iconOf(e);   // 未命中先返回 null，后台加载完会重刷
         if (sysIcon != null) {
             ImageView iv = new ImageView(c);
@@ -316,13 +475,14 @@ public class AppsPage extends Page implements AppRepo.Listener {
             iconWrap.addView(iv, Ui.flpm(34, 34, Gravity.CENTER, 0, 0, 0, 0));
         } else {
             IconView iv = Ui.icon(c, e.iconPath != null ? e.iconPath : IconPaths.GRID,
-                    34, Palette.TX);
+                    34, DashTokens.tx());
             iconWrap.addView(iv, Ui.flGravity(34, 34, Gravity.CENTER));
         }
         if (!e.enabled) iconWrap.setAlpha(0.38f);
         col.addView(iconWrap, Ui.lp(50, 50));
 
-        TextView n = Ui.text(c, e.label, 13, Palette.TX, true);
+        TextView n = Ui.text(c, e.label, DashTokens.T_BODY,
+                e.enabled ? DashTokens.tx() : DashTokens.tx3(), true);
         if (!e.enabled) n.setAlpha(0.5f);
         n.setSingleLine(true);
         n.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -331,8 +491,8 @@ public class AppsPage extends Page implements AppRepo.Listener {
 
         TextView d = Ui.text(c, !e.enabled ? "已禁用 · 点击启用"
                         : (e.desc != null && e.desc.length() > 0 ? e.desc : shortPkg(e.pkg)),
-                11, e.enabled ? Palette.TX : 0xFFFBBF24, !e.enabled);
-        d.setAlpha(e.enabled ? 0.45f : 0.9f);
+                DashTokens.T_MICRO, e.enabled ? DashTokens.tx3() : DashTokens.amb(), !e.enabled);
+        if (!e.enabled) d.setAlpha(0.9f);
         d.setGravity(Gravity.CENTER);
         d.setSingleLine(true);
         d.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -342,7 +502,7 @@ public class AppsPage extends Page implements AppRepo.Listener {
         if (arrangeMode) {
             TextView x = Ui.text(c, "×", 15, 0xFFFFFFFF, true);
             x.setGravity(Gravity.CENTER);
-            x.setBackground(Ui.oval(0xFFB3261E, 0xFF05070A));
+            x.setBackground(Ui.oval(DashTokens.red(), DashTokens.alpha(DashTokens.tx(), 0x22)));
             x.setOnClickListener(new OnClickListener() {
                 public void onClick(View v) {
                     hideApp(e.pkg);
@@ -511,8 +671,10 @@ public class AppsPage extends Page implements AppRepo.Listener {
     }
 
     /**
-     * v1.1.7：禁用 / 启用 APK。后台执行 pm / API 调用（最多约 4s），主线程刷新列表与首页应用卡。
-     * 无 root 且非系统特权签名时自动降级打开系统「应用详情」页，引导在系统页手动停用/启用。
+     * v1.1.7：禁用 / 启用 APK。后台执行 pm / API 调用，主线程刷新列表与首页应用卡。
+     * v2.0.2：只走 root（{@link AppRepo#setAppDisabled} 依次尝试 pm disable / disable-user
+     * 等写法），失败也不再跳系统「应用详情」页，改为 toast 引导到 设置 → 高级 → Root 权限
+     * 检测 / 授权后重试。
      */
     private void performToggleDisabled(final AppRepo.Entry e, final boolean disable) {
         if (host != null) host.toast((disable ? "正在禁用 " : "正在启用 ") + e.label + "…");
@@ -530,13 +692,9 @@ public class AppsPage extends Page implements AppRepo.Listener {
                                     ? "已禁用 " + e.label + "（在应用列表点灰色图标可启用）"
                                     : "已启用 " + e.label);
                         } else {
-                            try {
-                                AppRepo.openAppDetails(app, e.pkg);
-                                if (host != null) host.toast("无 root 权限：请在「应用详情」页手动"
-                                        + (disable ? "停用" : "启用"));
-                            } catch (Throwable t) {
-                                if (host != null) host.toast("禁用失败且无 root 权限：" + e.label);
-                            }
+                            if (host != null) host.toast((disable ? "禁用失败：" : "启用失败：")
+                                    + e.label + "（需要 root 权限，请在 设置 → 高级 → Root 权限 "
+                                    + "检测 / 授权后重试）");
                         }
                     }
                 });
@@ -572,7 +730,7 @@ public class AppsPage extends Page implements AppRepo.Listener {
 
     private void buildArrangeFab() {
         Context c = getContext();
-        arrangeFab = Ui.text(c, "编辑", 15, Palette.TX, true);
+        arrangeFab = Ui.text(c, "编辑", DashTokens.T_BODY, DashTokens.tx(), true);
         arrangeFab.setGravity(Gravity.CENTER);
         arrangeFab.setOnClickListener(new OnClickListener() {
             public void onClick(View v) {
@@ -588,9 +746,11 @@ public class AppsPage extends Page implements AppRepo.Listener {
     private void updateArrangeFab() {
         if (arrangeFab == null) return;
         arrangeFab.setText(arrangeMode ? "完成" : "编辑");
+        /* 换皮：未编辑 = tile 玻璃胶囊（tx 字），编辑中 = acc 实底 + 白字（同设计稿分段选中态）。 */
+        arrangeFab.setTextColor(arrangeMode ? 0xFFFFFFFF : DashTokens.tx());
         arrangeFab.setBackground(Ui.glass(26f,
-                arrangeMode ? 0xE52E6BF0 : 0xCC141A22,
-                arrangeMode ? 0x802E6BF0 : 0x40FFFFFF));
+                arrangeMode ? DashTokens.acc() : DashTokens.tile(),
+                arrangeMode ? DashTokens.acc() : DashTokens.line()));
     }
 
     private void buildArrangeBar() {
@@ -598,17 +758,17 @@ public class AppsPage extends Page implements AppRepo.Listener {
         Context c = getContext();
         arrangeBar = Ui.row(c);
         arrangeBar.setGravity(Gravity.CENTER_VERTICAL);
-        arrangeBar.setBackground(Ui.glass(12f, 0x382E6BF0, 0x552E6BF0));
+        arrangeBar.setBackground(Ui.glass(DashTokens.R_INNER, DashTokens.tile(),
+                DashTokens.alpha(DashTokens.acc(), 0x66)));
         arrangeBar.setPadding(16, 10, 12, 10);
 
-        arrangeHint = Ui.text(c, "", 13, Palette.TX, false);
-        arrangeHint.setAlpha(0.85f);
+        arrangeHint = Ui.text(c, "", DashTokens.T_SUB, DashTokens.tx2(), false);
         arrangeBar.addView(arrangeHint);
         arrangeBar.addView(Ui.spacer(c));
 
-        TextView hid = Ui.text(c, "已隐藏 0", 13, Palette.TX, true);
+        TextView hid = Ui.text(c, "已隐藏 0", DashTokens.T_SUB, DashTokens.tx(), true);
         hid.setTag("hid");
-        hid.setBackground(Ui.glass(13f, 0x22FFFFFF, 0x33FFFFFF));
+        hid.setBackground(Ui.glass(19f, DashTokens.tile2(), DashTokens.line2()));
         hid.setPadding(14, 7, 14, 7);
         hid.setOnClickListener(new OnClickListener() {
             public void onClick(View v) {
@@ -618,8 +778,8 @@ public class AppsPage extends Page implements AppRepo.Listener {
         arrangeBar.addView(hid, Ui.lpm(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
                 0, 0, 0, 0, 10));
 
-        TextView done = Ui.text(c, "完成", 13, 0xFFFFFFFF, true);
-        done.setBackground(Ui.glass(13f, 0xFF2E6BF0, 0));
+        TextView done = Ui.text(c, "完成", DashTokens.T_SUB, 0xFFFFFFFF, true);
+        done.setBackground(Ui.glass(19f, DashTokens.acc(), 0));
         done.setPadding(16, 7, 16, 7);
         done.setOnClickListener(new OnClickListener() {
             public void onClick(View v) {

@@ -19,6 +19,12 @@ def main():
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--preview-suffix", default="preview")
     parser.add_argument("--preview-label")
+    # 预览包默认剥掉 HOME 分类（避免验收包抢系统桌面）；验收要“设为桌面”时加 --keep-home。
+    parser.add_argument("--keep-home", action="store_true")
+    # 预览包默认也剥掉 BootReceiver / AccStateReceiver；验收要“开机自启”时加 --keep-boot。
+    parser.add_argument("--keep-boot", action="store_true")
+    # 仅影响输出文件名（包名仍由 --preview-suffix 决定）：同名包直接覆盖安装，文件名带代号便于区分轮次。
+    parser.add_argument("--apk-tag", default="")
     options = parser.parse_args()
     if not re.fullmatch(r"[a-z][a-z0-9_]*", options.preview_suffix):
         parser.error("preview suffix must be a lowercase package segment")
@@ -49,13 +55,15 @@ def main():
             name = element.get(android + "name", "")
             if name.startswith("."):
                 element.set(android + "name", package + name)
-        for intent_filter in application.findall("activity/intent-filter"):
-            for category in list(intent_filter.findall("category")):
-                if category.get(android + "name") in ("android.intent.category.HOME", "android.intent.category.DEFAULT"):
-                    intent_filter.remove(category)
-        for receiver in list(application.findall("receiver")):
-            if receiver.get(android + "name", "").endswith(("BootReceiver", "AccStateReceiver")):
-                application.remove(receiver)
+        if not options.keep_home:
+            for intent_filter in application.findall("activity/intent-filter"):
+                for category in list(intent_filter.findall("category")):
+                    if category.get(android + "name") in ("android.intent.category.HOME", "android.intent.category.DEFAULT"):
+                        intent_filter.remove(category)
+        if not options.keep_boot:
+            for receiver in list(application.findall("receiver")):
+                if receiver.get(android + "name", "").endswith(("BootReceiver", "AccStateReceiver")):
+                    application.remove(receiver)
     ElementTree.register_namespace("android", "http://schemas.android.com/apk/res/android")
     manifest_path = work / "AndroidManifest.xml"
     manifest.write(manifest_path, encoding="utf-8", xml_declaration=True)
@@ -107,7 +115,9 @@ def main():
         run([options.java_home / "bin/keytool", "-genkeypair", "-keystore", key,
              "-alias", "androiddebugkey", "-storepass", "android", "-keypass", "android",
              "-keyalg", "RSA", "-validity", "10000", "-dname", "CN=Android Debug,O=Android,C=US"])
-    final = output / ("NiSA_" + version + ("-" + options.preview_suffix if options.preview else "-local") + ".apk")
+    final = output / ("NiSA_" + version
+                      + ("-" + options.preview_suffix if options.preview else "-local")
+                      + ("-" + options.apk_tag if options.apk_tag else "") + ".apk")
     signer = [java, "-cp", options.build_tools / "lib/apksigner.jar", "com.android.apksigner.ApkSignerTool"]
     run(signer + ["sign", "--ks", key, "--ks-key-alias", "androiddebugkey", "--ks-pass",
                   "pass:android", "--key-pass", "pass:android", "--out", final, aligned])

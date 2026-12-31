@@ -20,6 +20,7 @@ import io.github.ybshayu.ns.ui.IconPaths;
 import io.github.ybshayu.ns.ui.IconView;
 import io.github.ybshayu.ns.ui.Palette;
 import io.github.ybshayu.ns.ui.Ui;
+import io.github.ybshayu.ns.ui.dash.DashTokens;
 
 /**
  * 卡片主页 / 信息页的四应用快捷面板（v1.0.2 规范第 1 项）。
@@ -34,6 +35,13 @@ import io.github.ybshayu.ns.ui.Ui;
  *
  * <p>scrim 必须 setClickable(true)：不消费 DOWN 的话，收起那一下会穿透到
  * 出行卡/应用卡的按钮上（规范里"收起时不触发底下的按钮"就是靠它成立）。
+ *
+ * <p>2.0.0 换皮（§5.9）：配色 / 圆角 / 字阶改走 {@link DashTokens}（夜 / 昼两套极性）——
+ * 面板底 = cardBg(卡片 24)、每格内块 = innerBg(内块 18)、标题 15 / 格名 15 / 提示 11。
+ * 本面板在三套旧主页与驾驶舱主页（homePage 3）下都会唤出，所以极性一律取
+ * {@code DashTokens.night()}（与壁纸同一判据），不读旧 {@code Palette} 的恒暗色。
+ * 只换样式：Listener、点击 / 长按、show / dismiss / openPick / rebuild 行为一行未动，
+ * 几何常量（EDGE / BOTTOM / TILE / GAP 与 show() 的宽度算式）也不动。
  */
 public class QuickPanel extends FrameLayout implements AppRepo.Listener {
 
@@ -55,6 +63,8 @@ public class QuickPanel extends FrameLayout implements AppRepo.Listener {
     private final Prefs prefs;
     private final LinearLayout grid;
     private final TextView title;
+    /** 面板容器（scrim 之上的玻璃卡）。存成字段是为了每次 show() 能按当前极性重刷底色。 */
+    private LinearLayout panelBox;
 
     private Listener listener;
     /** 更换面板打开时记录的槽位，-1 = 未打开。 */
@@ -79,13 +89,13 @@ public class QuickPanel extends FrameLayout implements AppRepo.Listener {
         box.setTag("panelBox");
         box.setGravity(Gravity.CENTER);
         box.setPadding(18, 14, 18, 12);
-        box.setBackground(Ui.glass(22f, Palette.card(), Palette.cardBd()));
+        panelBox = box;
 
-        title = Ui.text(c, "快捷应用", 15, Palette.TX, true);
+        title = Ui.text(c, "快捷应用", DashTokens.T_BODY, DashTokens.tx2(), true);
         title.setGravity(Gravity.CENTER);
-        title.setAlpha(0.75f);
         box.addView(title, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        paintTheme();
 
         grid = Ui.col(c);
         box.addView(grid, new LinearLayout.LayoutParams(
@@ -102,6 +112,17 @@ public class QuickPanel extends FrameLayout implements AppRepo.Listener {
     }
 
     /**
+     * 2.0.0 换皮：面板卡底 = cardBg（卡片圆角 24，tile + 1px line）、标题色 = tx2()。
+     *
+     * <p>面板是常驻单例、颜色又是构造期固化进 GradientDrawable 的，所以每次 show() 都按
+     * 当前极性重刷一次（换昼夜后唤出不会停在旧极性）。只重刷底色，不动任何布局 / 业务。
+     */
+    private void paintTheme() {
+        if (panelBox != null) panelBox.setBackground(DashTokens.cardBg(DashTokens.R_CARD));
+        if (title != null) title.setTextColor(DashTokens.tx2());
+    }
+
+    /**
      * 在触发侧显示面板。side = 1 左边缘上滑 / 2 右边缘上滑，
      * 仅用于把面板贴到对应侧（规范：显示在触发侧）。
      */
@@ -109,6 +130,7 @@ public class QuickPanel extends FrameLayout implements AppRepo.Listener {
         pickingSlot = -1;
         dismissPickOverlay();
         Ui.setText(title, "快捷应用");
+        paintTheme();
         rebuild();
         /* box = 内容容器（scrim 是 QuickPanel 自身背景）。
          * 用 findViewWithTag 定位：选择器 overlay 打开时它是 child 1，平时是 child 0。 */
@@ -174,18 +196,16 @@ public class QuickPanel extends FrameLayout implements AppRepo.Listener {
     private View tile(Context c, final int slot, String pkg) {
         FrameLayout cell = Ui.frame(c);
         cell.setTag(Ui.TAG_CARD);
-        cell.setBackground(Ui.glass(16f, 0x1FFFFFFF, 0x20FFFFFF));
+        cell.setBackground(DashTokens.innerBg(DashTokens.R_INNER));
 
         AppRepo.Entry e = findByPkg(pkg);
         if (e == null) {
             /* 空槽：虚位提示"长按设置" */
-            TextView empty = Ui.text(c, "+", 34, Palette.TX, false);
-            empty.setAlpha(0.35f);
+            TextView empty = Ui.text(c, "+", 34, DashTokens.tx3(), false);
             empty.setGravity(Gravity.CENTER);
             cell.addView(empty, Ui.flGravity(LayoutParams.MATCH_PARENT,
                     LayoutParams.MATCH_PARENT, Gravity.CENTER));
-            TextView hint = Ui.text(c, "长按设置", 11, Palette.TX, false);
-            hint.setAlpha(0.4f);
+            TextView hint = Ui.text(c, "长按设置", DashTokens.T_MICRO, DashTokens.tx3(), false);
             hint.setGravity(Gravity.CENTER);
             cell.addView(hint, Ui.flpm(LayoutParams.MATCH_PARENT,
                     LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL,
@@ -197,7 +217,7 @@ public class QuickPanel extends FrameLayout implements AppRepo.Listener {
                     LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
             FrameLayout iconWrap = Ui.frame(c);
-            iconWrap.setBackground(Ui.glass(14f, 0x1FFFFFFF, 0x14FFFFFF));
+            iconWrap.setBackground(DashTokens.innerBg(DashTokens.R_INNER));
             Drawable d = repo.iconOf(e);
             if (d != null) {
                 ImageView iv = new ImageView(c);
@@ -206,12 +226,12 @@ public class QuickPanel extends FrameLayout implements AppRepo.Listener {
                 iconWrap.addView(iv, Ui.flGravity(52, 52, Gravity.CENTER));
             } else {
                 IconView iv = Ui.icon(c,
-                        e.iconPath != null ? e.iconPath : IconPaths.GRID, 40, Palette.TX);
+                        e.iconPath != null ? e.iconPath : IconPaths.GRID, 40, DashTokens.tx());
                 iconWrap.addView(iv, Ui.flGravity(52, 52, Gravity.CENTER));
             }
             col.addView(iconWrap, Ui.lp(64, 64));
 
-            TextView n = Ui.text(c, e.label, 13, Palette.TX, true);
+            TextView n = Ui.text(c, e.label, DashTokens.T_BODY, DashTokens.tx(), true);
             n.setSingleLine(true);
             n.setEllipsize(android.text.TextUtils.TruncateAt.END);
             n.setGravity(Gravity.CENTER);
@@ -316,7 +336,7 @@ public class QuickPanel extends FrameLayout implements AppRepo.Listener {
             LinearLayout rm = Ui.row(c);
             rm.setGravity(Gravity.CENTER);
             rm.setPadding(14, 0, 14, 0);
-            rm.setBackground(Ui.glass(12f, 0x2EB3261E, 0x66B3261E));
+            rm.setBackground(Ui.glass(DashTokens.R_CHIP, 0x2EB3261E, 0x66B3261E));
 
             LinearLayout inner = Ui.row(c);
             inner.setGravity(Gravity.CENTER_VERTICAL);
@@ -358,7 +378,7 @@ public class QuickPanel extends FrameLayout implements AppRepo.Listener {
             LinearLayout row = Ui.row(c);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(14, 10, 14, 10);
-            row.setBackground(Ui.glass(12f, 0x14FFFFFF, 0x22FFFFFF));
+            row.setBackground(Ui.glass(DashTokens.R_CHIP, 0x14FFFFFF, 0x22FFFFFF));
 
             FrameLayout iconWrap = Ui.frame(c);
             Drawable d = repo.iconOf(e);

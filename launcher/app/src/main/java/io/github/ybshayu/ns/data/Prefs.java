@@ -30,6 +30,9 @@ public final class Prefs {
     private static final String K_AMAP_PKG = "amapControlPkg";
     public static final String AMAP_PKG_OFFICIAL = "com.autonavi.amapauto";
 
+    /** 无线 ADB（TCP 5555）开关：开启后开机由 BootReceiver 自动恢复。 */
+    private static final String K_ADB_WIFI = "adbWifi";
+
     public static final int WP_AUTO = 0;
     public static final int WP_DAY = 1;
     public static final int WP_NIGHT = 2;
@@ -53,6 +56,17 @@ public final class Prefs {
 
     public void setAmapPkg(String pkg) {
         sp.edit().putString(K_AMAP_PKG, pkg == null ? AMAP_PKG_OFFICIAL : pkg).apply();
+    }
+
+    /* ---------- 无线 ADB（v2.0.1） ---------- */
+
+    /** 用户上次是否开启了无线 ADB；默认关。开启后开机由 BootReceiver 自动恢复。 */
+    public boolean getAdbWifi() {
+        return sp.getBoolean(K_ADB_WIFI, false);
+    }
+
+    public void setAdbWifi(boolean on) {
+        sp.edit().putBoolean(K_ADB_WIFI, on).apply();
     }
 
     /* ---------- 壁纸 ---------- */
@@ -299,16 +313,44 @@ public final class Prefs {
     /* ---------- 主页双页布局（v1.7.0：卡片式 / 信息页） ---------- */
 
     private static final String K_HOME_PAGE = "homePage";
+    /** 2.0.0 一次性迁移标记：置位后不再改写 homePage（开发文档 §3.5）。 */
+    private static final String K_HOME_PAGE_MIGRATED = "homePageMigrated";
 
-    /** 0 = 卡片式，1 = 信息页，2 = 极简模式（v1.9.0，本项目默认）。左右滑动切换，记住上次选哪套。 */
+    /** 主页档位上限（2.0.0 驾驶舱重设计新增第 4 套：3 = 驾驶舱 2.0 主页）。 */
+    private static final int HOME_PAGE_MAX = 3;
+    /** 默认档位：驾驶舱 2.0 主页。 */
+    private static final int HOME_PAGE_DEFAULT = 3;
+
+    /**
+     * 0 = 卡片式，1 = 信息页，2 = 极简模式（v1.9.0），3 = 驾驶舱 2.0（2.0.0 默认）。
+     *
+     * <p><b>2.0.0 一次性迁移（§3.5）</b>：升级后首次读取时，不管旧存档里是 0 / 1 / 2 还是没存过，
+     * 一律改写为 3 并置 {@code homePageMigrated}，让老用户自动落到新桌面（旧默认 2 极简页不再默认停留）。
+     * 迁移只做一次：置位之后 {@link #setHomePage(int)} 写入的值（例如回滚到 2）原样保留、不再被覆盖。
+     *
+     * <p>读到脏值（&lt;0 或 &gt;3）按默认处理，避免被写坏的存档把主页索引顶出界。
+     */
     public int getHomePage() {
-        // 个性化：默认进入极简模式（图三）。新装/无历史记录时生效；用户手动切换后仍记住上次选择。
-        return sp.getInt(K_HOME_PAGE, 2);
+        if (!sp.getBoolean(K_HOME_PAGE_MIGRATED, false)) {
+            /* 首次读取（含全新安装）：统一落到驾驶舱 2.0，并记下"已迁移"。 */
+            sp.edit().putInt(K_HOME_PAGE, HOME_PAGE_DEFAULT)
+                    .putBoolean(K_HOME_PAGE_MIGRATED, true).apply();
+            return HOME_PAGE_DEFAULT;
+        }
+        int v = sp.getInt(K_HOME_PAGE, HOME_PAGE_DEFAULT);
+        if (v < 0 || v > HOME_PAGE_MAX) return HOME_PAGE_DEFAULT;
+        return v;
     }
 
+    /**
+     * 越界值夹到 0..3（不再像旧版那样把越界一律归零，避免误写把用户踢回卡片式）。
+     * 同时置位迁移标记：用户/代码主动写过的页码视为"已迁移"，之后重读不会被迁移覆盖。
+     */
     public void setHomePage(int index) {
-        if (index < 0 || index > 2) index = 0;
-        sp.edit().putInt(K_HOME_PAGE, index).apply();
+        if (index < 0) index = 0;
+        if (index > HOME_PAGE_MAX) index = HOME_PAGE_MAX;
+        sp.edit().putInt(K_HOME_PAGE, index)
+                .putBoolean(K_HOME_PAGE_MIGRATED, true).apply();
     }
 
     /* ---------- USB 本地歌词（按歌曲 key 记忆，上游 v1.0.7 融合） ---------- */
@@ -448,6 +490,50 @@ public final class Prefs {
 
     public void setCarModel(int model) {
         sp.edit().putInt(K_CAR_MODEL, model).apply();
+    }
+
+    /* ---------- 2.0.0 驾驶舱：车模昼 / 夜双槽 + 纯黑底自动去背 ---------- */
+
+    /** 白天车模文件绝对路径（空 = 未上传，回退内置白车）。 */
+    private static final String K_CAR_CUSTOM_DAY = "carCustomDay";
+    /** 夜间车模文件绝对路径（空 = 未上传，回退内置夜车）。 */
+    private static final String K_CAR_CUSTOM_NIGHT = "carCustomNight";
+    /** 纯黑底自动去背开关（默认开）。 */
+    private static final String K_CAR_KEYING = "carKeying";
+
+    public String getCarCustomDay() {
+        return sp.getString(K_CAR_CUSTOM_DAY, "");
+    }
+
+    public void setCarCustomDay(String path) {
+        sp.edit().putString(K_CAR_CUSTOM_DAY, path == null ? "" : path).apply();
+    }
+
+    public String getCarCustomNight() {
+        return sp.getString(K_CAR_CUSTOM_NIGHT, "");
+    }
+
+    public void setCarCustomNight(String path) {
+        sp.edit().putString(K_CAR_CUSTOM_NIGHT, path == null ? "" : path).apply();
+    }
+
+    /** 按槽位读写，避免调用方自己写三目运算。 */
+    public String getCarCustom(boolean night) {
+        return night ? getCarCustomNight() : getCarCustomDay();
+    }
+
+    public void setCarCustom(boolean night, String path) {
+        if (night) setCarCustomNight(path);
+        else setCarCustomDay(path);
+    }
+
+    /** 导入自定义车模时是否先做纯黑底去背（默认开；关闭则原样保存）。 */
+    public boolean getCarKeying() {
+        return sp.getBoolean(K_CAR_KEYING, true);
+    }
+
+    public void setCarKeying(boolean on) {
+        sp.edit().putBoolean(K_CAR_KEYING, on).apply();
     }
 
     /* ---------- v1.1.5：第三个导航快捷入口（自定义地址 / 学校） ---------- */

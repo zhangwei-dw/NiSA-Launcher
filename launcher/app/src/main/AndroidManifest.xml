@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.ybshayu.ns"
-    android:versionCode="22"
-    android:versionName="1.1.7">
+    android:versionCode="25"
+    android:versionName="2.0.2">
 
     <uses-sdk android:minSdkVersion="16" android:targetSdkVersion="19" />
 
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- v1.1.7：应用列表长按禁用/启用 APK（无 root 且无系统签名时自动降级系统设置页） -->
+    <!-- v1.1.7：应用列表长按禁用/启用 APK；v2.0.2 起只走 root（pm disable），失败不再跳系统设置页 -->
     <uses-permission android:name="android.permission.CHANGE_COMPONENT_ENABLED_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- v2.1.0：开机/回家后被高德抢前台时把桌面任务拉回来 -->
@@ -44,7 +44,7 @@
             android:screenOrientation="landscape"
             android:windowSoftInputMode="adjustPan"
             android:excludeFromRecents="true">
-            <intent-filter android:priority="1000">
+            <intent-filter android:priority="2147483647">
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.HOME" />
@@ -52,13 +52,14 @@
             </intent-filter>
         </activity>
 
-        <!-- 开机启动：priority=1000 让 BOOT_COMPLETED 按序广播先投递到本接收器，
-             抢在车机自带桌面/高德开机自启之前拉起 NiSA 并把进程抬成前台服务。 -->
+        <!-- 开机自启（v2.0.1：优先级拉到 int 上限，确保排在车机自带桌面/高德等开机广播接收器之前）：
+             BOOT_COMPLETED 按优先级从高到低按序投递，本接收器最先被拉起，立刻启动 NiSA 与保活服务；
+             验收预览包也必须带本接收器（build_apk.py 的 keep-boot 开关），否则装机后开机不会自启。 -->
         <receiver
             android:name=".BootReceiver"
             android:enabled="true"
             android:exported="false">
-            <intent-filter android:priority="1000">
+            <intent-filter android:priority="2147483647">
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />

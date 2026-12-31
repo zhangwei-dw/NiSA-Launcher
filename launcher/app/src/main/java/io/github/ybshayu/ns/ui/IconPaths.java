@@ -147,6 +147,10 @@ public final class IconPaths {
     public static final String M_PARK = "M8 20V5h5a4 4 0 0 1 0 8H8";
     public static final String M_ROUND = circle(12f, 13f, 6f) + "M12 21v-2M12 4.5L9 8M12 4.5l3 3.5";
     public static final String M_FLAG = "M6 3v18M6 4h11l-2.5 3.5L17 11H6";
+    /** 终点旗（驾驶舱 2.0 壁纸导入卡 / 终点提示用，与 M_FLAG 区分：旗面更深的下垂）。 */
+    public static final String FLAG2 = "M6 21V4.4M6 5h11l-2 3.6 2 3.6H6";
+    /** 下载 / 导入（驾驶舱 2.0 壁纸「我的图片」导入卡用）。 */
+    public static final String DOWNLOAD = "M12 3.6v10.8M7.6 10.6 12 15l4.4-4.4M4.6 19.4h14.8";
     public static final String M_TOLL = rrect(3.5f, 9f, 5f, 8f, 1f) + "M8.5 10.5H21M21 10.5V7";
     public static final String M_TUNNEL = "M4 20v-5a8 8 0 0 1 16 0v5M4 20h16";
     public static final String M_STRAIGHT = UP;

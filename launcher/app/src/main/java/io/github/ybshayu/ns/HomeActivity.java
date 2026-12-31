@@ -23,6 +23,7 @@ import io.github.ybshayu.ns.data.AppRepo;
 import io.github.ybshayu.ns.data.Apps;
 import io.github.ybshayu.ns.data.DataHub;
 import io.github.ybshayu.ns.data.Prefs;
+import io.github.ybshayu.ns.data.WirelessAdb;
 import io.github.ybshayu.ns.data.DynamicWallpaperStore;
 import io.github.ybshayu.ns.ui.DynamicWallpaperView;
 import io.github.ybshayu.ns.data.ScenarioEngine;
@@ -36,6 +37,7 @@ import io.github.ybshayu.ns.ui.WallpaperView;
 import io.github.ybshayu.ns.ui.home.DockBar;
 import io.github.ybshayu.ns.ui.home.StatusBar;
 import io.github.ybshayu.ns.ui.home.HomeScreen;
+import io.github.ybshayu.ns.ui.dash.DashHome;
 import io.github.ybshayu.ns.ui.page.AppsPage;
 import io.github.ybshayu.ns.ui.page.Page;
 import io.github.ybshayu.ns.ui.page.ScenarioPage;
@@ -72,6 +74,16 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     private DynamicWallpaperView dynamicWallpaper;
     private boolean wallpaperResumed;
     private HomeScreen home;
+    /**
+     * 驾驶舱 2.0（homePage = 3）：新主页根容器（{@code ui/dash}）。
+     * 旧三套主页（0 卡片 / 1 信息 / 2 极简）原样保留 —— 设置页把 homePage 写回 0/1/2 即可回滚，
+     * 两条路径互不覆盖：只有 {@link #homePageMode} 指向的那一套可见。
+     */
+    private DashHome dashHome;
+    /** 构造 DashHome 失败（老机型 / OOM 等）：回落旧主页并提示一次，不让桌面起不来。 */
+    private boolean dashFallback;
+    /** 当前主页形态：3 = 驾驶舱 2.0；0/1/2 = 旧版卡片 / 信息 / 极简。 */
+    private int homePageMode = 2;
     private TrafficReplay trafficReplay;
     private DockBar dock;
     /* v2.2.0：顶栏挂在 stage 层（页面之上、toast 之下），所有页面常驻。 */
@@ -382,10 +394,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                 public void onRefresh() { refresh(); }
                 public void onHomePage(int page) {
                     showPage(-1);
-                    home.setPage(page, true);
-                    updateDockVisibility();
-                    updateTopbarTheme();
-                    refresh();
+                    switchHomePage(page);
                 }
             });
             trafficReplay.handleIntent(getIntent());
@@ -400,6 +409,9 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
              * 之前用这个调试入口验「信息页要有 Dock」会得到假结论（以为回归了），
              * 必须在这里补一次 —— 正常滑页路径由 onPageChanged 负责。 */
             updateDockVisibility();
+        } else if (forcePage == 3) {
+            /* 验收辅助：--ei page 3 直接落驾驶舱 2.0 主页（写 prefs 以便重启后保持）。 */
+            switchHomePage(3);
         }
 
         /* 验收辅助：--ei fakeSource 1(FM) / 2(USB) 注入假数据，让手机也能看到
@@ -555,6 +567,9 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
             home.setPage(page, true);
             updateDockVisibility();
             updateTopbarTheme();
+        } else if (page == 3) {
+            showPage(-1);
+            switchHomePage(3);
         }
         trafficReplay.handleIntent(intent);
         refresh();
@@ -565,6 +580,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         super.onResume();
         homeResumed = true;
         main.removeCallbacks(bootReassertTask);   // 已在前台，撤销待执行的抢前台任务
+        syncHomePageFromPrefs();   // adb / 设置页在后台改过 homePage 时，回前台对齐
         if (trafficReplay != null) trafficReplay.resume();
         wallpaperResumed = true;
         home.refreshHomeLock();
@@ -693,6 +709,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             io.github.ybshayu.ns.data.AppRepo.trimMemory();
             io.github.ybshayu.ns.ui.page.WallpaperPage.trimMemory();
+            io.github.ybshayu.ns.ui.dash.WallpaperSheet.trimMemory();
             io.github.ybshayu.ns.ui.minim.MinimBackdrop.trimMemory();
             /* P2：内存吃紧时自动把极简页毛玻璃降级为纯色卡面（下次换壁纸/昼夜时按偏好恢复）。 */
             if (io.github.ybshayu.ns.ui.minim.MinimSkin.glass()) {
@@ -892,6 +909,139 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         stage.addView(home, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
+        /* ================= 驾驶舱 2.0（homePage = 3）=================
+         * 只建一份、只在自己被选中时可见（见 syncHomeViews()）。
+         * 构造失败（老机型 / OOM / 资源缺失）不拖垮桌面：回落旧主页 + 写回 homePage=2 + 飞行日志。 */
+        int wantHome = prefs.getHomePage();
+        homePageMode = wantHome == 3 ? 3 : Math.max(0, Math.min(2, wantHome));
+        if (homePageMode == 3) {
+            try {
+                dashHome = new DashHome(this, hub, prefs, appRepo);
+                dashHome.setListener(new DashHome.Listener() {
+                    public void onOpenApp(String pkg, String label) {
+                        launchPkg(pkg, label);
+                    }
+
+                    public void onOpenApps() {
+                        showPage(PAGE_APPS);
+                    }
+
+                    public void onOpenSettings() {
+                        showPage(PAGE_SETTINGS);
+                    }
+
+                    public void onOpenNav() {
+                        openApp(Apps.amap(HomeActivity.this));
+                    }
+
+                    public void onGoHome() {
+                        startAmapRoute(true);
+                    }
+
+                    public void onGoCompany() {
+                        startAmapRoute(false);
+                    }
+
+                    public void onGoCustom() {
+                        startAmapCustomRoute();
+                    }
+
+                    public void onToggleDayNight() {
+                        toggleDayNight();
+                    }
+
+                    public void onMusicPrev() {
+                        musicSkip(false);
+                    }
+
+                    public void onMusicPlayPause() {
+                        musicToggle();
+                    }
+
+                    public void onMusicNext() {
+                        musicSkip(true);
+                    }
+
+                    /** §5.4 信源芯片：原样转发 selectSource，不乐观高亮（回读 currentSource）。 */
+                    public void onMusicSource(int src) {
+                        selectMediaSource(src, "驾驶舱音源芯片");
+                    }
+
+                    public void onWeatherRefresh() {
+                        refreshWeather(true);
+                    }
+
+                    /** 长按天气卡 → 城市选择（浮层在 SettingsPage 内部，不复制一份，直接跳设置页）。 */
+                    public void onWeatherPickCity() {
+                        showPage(PAGE_SETTINGS);
+                        toast("在「设置 → 天气」里选城市");
+                    }
+
+                    /** 左下角胶囊（原空调位）：点按切换无线 ADB 开关。 */
+                    public void onAdbClick() {
+                        toggleWirelessAdb();
+                    }
+
+                    public void onOpenQuickPanel() {
+                        if (quickPanel != null) quickPanel.show(1);
+                    }
+
+                    public void onDockApp(int index) {
+                        onDashDockApp(index);
+                    }
+
+                    public void onWallpaperChanged() {
+                        applyWallpaper(true);
+                        if (dashHome != null) dashHome.refreshWallpaperSheet();
+                        if (pages[PAGE_WALLPAPER] instanceof WallpaperPage) {
+                            ((WallpaperPage) pages[PAGE_WALLPAPER]).rebuild();
+                        }
+                    }
+
+                    /** 托盘「导入」→ 复用既有壁纸页 + 文件选择器（不另写选择器）。 */
+                    public void onWallpaperImport() {
+                        showPage(PAGE_WALLPAPER);
+                        if (pages[PAGE_WALLPAPER] instanceof WallpaperPage) {
+                            ((WallpaperPage) pages[PAGE_WALLPAPER]).openPickerForDebug();
+                        }
+                    }
+
+                    /** 常用应用空槽 → 复用 QuickPanel 的「更换第 N 格」选择器。 */
+                    public void onPickQuickApp(int slot) {
+                        if (quickPanel == null) return;
+                        /* 选择器是 QuickPanel 的子 View，openPick() 本身不负责把面板变可见。 */
+                        quickPanel.show(1);
+                        quickPanel.openPick(slot);
+                    }
+
+                    public void onToast(String msg) {
+                        toast(msg);
+                    }
+
+                    /** 壁纸页双击 → 下一张。 */
+                    public void onWallpaperNext() {
+                        cycleWallpaperNext();
+                    }
+                });
+                stage.addView(dashHome, new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT));
+            } catch (Throwable t) {
+                dashHome = null;
+                dashFallback = true;
+                homePageMode = 2;
+                try {
+                    prefs.setHomePage(2);   // 写回旧主页，免得每次启动都构造失败一遍
+                } catch (Throwable ignored) {
+                }
+                try {
+                    io.github.ybshayu.ns.diag.FlightLog.get(this).logSync("DASH",
+                            "驾驶舱构造失败，已回落旧主页(homePage=2)：" + t);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
         /* 内页 */
         buildPages();
 
@@ -937,6 +1087,8 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         stage.addView(toast, Ui.flpm(FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM, 0, 0, 0, 200));
+
+        if (dashFallback) toast("驾驶舱界面初始化失败，已切回旧版主页");
     }
 
     /**
@@ -1067,6 +1219,8 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                 stp.setListener(new SettingsPage.Listener() {
                     public void onColorsChanged() {
                         applyColors();
+                        /* 驾驶舱 2.0 的强调色 / 文字色也来自 Palette（DashTokens 代理）。 */
+                        if (dashHome != null) dashHome.refreshTheme();
                     }
 
                     /** v2.4.4：两个「显示导航信息」开关，改完立刻生效。 */
@@ -1093,12 +1247,21 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                     /** v1.1.1：车辆模型切换，立即换掉极简导航卡的车模图片。 */
                     public void onCarModelChanged() {
                         if (home != null) home.refreshMinimCarModel();
+                        /* 驾驶舱 2.0：车模有缓存（LruCache），换图后要强制重新 load。 */
+                        if (dashHome != null) dashHome.refreshCarModel();
                     }
 
                     /** v1.1.5：常用地址名称变了，刷新 Dock 与极简导航卡的第三个快捷按钮。 */
                     public void onCustomAddrChanged() {
                         if (home != null) home.refreshCustomLabel();
                         if (dock != null && prefs != null) dock.setCustomLabel(prefs.getCustomAddrName());
+                        /* 驾驶舱 2.0 三目的地的「学校」名称 / 说明 / 空态文案跟着改。 */
+                        if (dashHome != null) dashHome.refreshDestinations();
+                    }
+
+                    /** v2.0.1：无线 ADB 开关变了，驾驶舱左下角 IP 胶囊立即刷新。 */
+                    public void onAdbChanged() {
+                        if (dashHome != null) dashHome.requestRefresh();
                     }
 
                     /** USB 歌词：打开全屏歌词浮层（手动选歌词 / 调偏移）。 */
@@ -1177,11 +1340,172 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     private void updateDockVisibility() {
         if (dock == null) return;
         boolean onInnerPage = current >= 0;
-        dock.setVisibility(onInnerPage ? View.VISIBLE : View.GONE);
+        /* 驾驶舱 2.0 主页自带浮动 Dock（DashDock）：旧 DockBar 在旧主页/它上面都不该出现。
+         * 内页（应用/壁纸/场景/设置）仍沿用旧 DockBar，保持既有行为。 */
+        boolean dashboard = current < 0 && isDashHome();
+        dock.setVisibility(onInnerPage && !dashboard ? View.VISIBLE : View.GONE);
         if (!onInnerPage) collapseDockLyricExpansion(false);
     }
 
+    /** 驾驶舱 2.0 是否已建好且为当前主页形态（不等于「正在显示」——内页遮挡时仍是它）。 */
+    private boolean isDashHome() {
+        return dashHome != null && homePageMode == 3;
+    }
+
+    /**
+     * 两套主页实现（旧 {@link HomeScreen} / 新 {@link DashHome}）的可见性唯一出口。
+     *
+     * <p>只有一套可见，且内页（current ≥ 0）时两套都隐藏。
+     */
+    private void syncHomeViews() {
+        boolean dash = current < 0 && isDashHome();
+        if (dashHome != null) {
+            dashHome.setVisibility(dash ? View.VISIBLE : View.GONE);
+            /* 被内页盖住期间不刷新（见 DashHome.requestRefresh 的可见性门），回桌面补一拍。 */
+            if (dash) dashHome.requestRefresh();
+        }
+        if (home != null) {
+            home.setVisibility(dash ? View.GONE
+                    : (current < 0 ? View.VISIBLE : View.GONE));
+        }
+    }
+
+    /**
+     * 主页形态切换的统一入口：0/1/2 = 旧版卡片 / 信息 / 极简，3 = 驾驶舱 2.0。
+     *
+     * <p>不论哪条路径（轮播演示 {@code TrafficReplay.onHomePage}、{@code --ei page N}、
+     * 以及将来设置页的入口）都走这里，避免每个调用点各写一遍可见性/顶栏/Dock。
+     */
+    private void switchHomePage(int page) {
+        if (page == 3) {
+            if (dashHome == null) {
+                /* 构造失败的机器上不回退到"看不见的主页"：保持现状并明确提示。 */
+                toast("驾驶舱界面不可用，已保持当前主页");
+                return;
+            }
+            homePageMode = 3;
+            prefs.setHomePage(3);
+        } else {
+            homePageMode = Math.max(0, Math.min(2, page));
+            prefs.setHomePage(homePageMode);
+            if (home != null) home.setPage(homePageMode, true);
+        }
+        if (current < 0) {
+            syncHomeViews();
+            updateDockVisibility();
+            updateTopbarTheme();
+            refreshHomeLockDesc();
+            refresh();
+        }
+    }
+
+    /**
+     * 信源芯片切换（极简页与驾驶舱共用）：原样转发 {@code selectSource}，
+     * 结果以 {@code currentSource()} 回读为准，不做乐观高亮。
+     */
+    private void selectMediaSource(int src, String from) {
+        if (hub == null) return;
+        boolean ok = hub.selectSource(src, from);
+        if (!ok) {
+            toast("切换音源失败：车机音源服务未就绪");
+        } else {
+            toast("音源 → " + (src == io.github.ybshayu.ns.binder.SourceClient.SRC_RADIO ? "FM"
+                    : src == io.github.ybshayu.ns.binder.SourceClient.SRC_USB_MUSIC ? "USB" : "蓝牙"));
+        }
+        refresh();
+    }
+
+    /**
+     * 驾驶舱 Dock 中段 5 个应用按钮（§5.7）：电话 / 音乐 / 导航 / 收音机 / 全部应用。
+     *
+     * <p>全部走既有入口（{@link #launchPkg} / {@link #openApp} / {@link #showPage}），
+     * 不新增跳转路径；包名取自 {@code data/Apps.ALL} 的规范表。
+     */
+    private void onDashDockApp(int index) {
+        switch (index) {
+            case 0: {   // 电话
+                try {
+                    Intent dial = new Intent(Intent.ACTION_DIAL);
+                    dial.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(dial);
+                } catch (Throwable t) {
+                    toast("未找到电话应用");
+                }
+                break;
+            }
+            case 1:     // 音乐
+                launchPkg("cn.kuwo.kwmusiccar", "酷我音乐");
+                break;
+            case 2:     // 导航
+                openApp(Apps.amap(this));
+                break;
+            case 3:     // 收音机
+                launchPkg("com.hsae.d531mc.radio", "收音机");
+                break;
+            case 4:     // 全部应用
+            default:
+                showPage(PAGE_APPS);
+                break;
+        }
+    }
+
+    /**
+     * 壁纸页双击 → 下一张（§9.6）。
+     *
+     * <p>壁纸库没有独立的"下一张"接口，这里按「自定义图 → 退回预设；已是预设 → 预设里下一档」
+     * 的顺序走 Prefs 的既有读写入口（不自己维护索引，索引就是 Prefs 里那一格）。
+     */
+    private void cycleWallpaperNext() {
+        boolean night = effectiveNight();
+        int[] list = night ? WallpaperView.NIGHT_PRESETS : WallpaperView.DAY_PRESETS;
+        if (list == null || list.length == 0) return;
+        String cur = prefs.getWallpaperImage(night);
+        if (cur != null && cur.length() > 0) {
+            prefs.clearWallpaperImage(night);   // 自定义图 → 回到当前预设
+        } else {
+            int preset = prefs.getWallpaperPreset(night);
+            int idx = 0;
+            for (int i = 0; i < list.length; i++) {
+                if (list[i] == preset) {
+                    idx = i;
+                    break;
+                }
+            }
+            prefs.setWallpaperPreset(night, list[(idx + 1) % list.length]);
+        }
+        /* 动态壁纸是第三种状态：换静态图前先把视频停掉，否则下一次 applyWallpaper 还是会走视频。 */
+        String video = prefs.getWallpaperVideo(night);
+        if (video != null && video.length() > 0) prefs.setWallpaperVideo(night, "");
+        applyWallpaper(true);
+        if (dashHome != null) dashHome.refreshWallpaperSheet();
+        toast("已切换壁纸");
+    }
+
+    /**
+     * 对齐「设置页刚改过的主页形态」：设置页把 {@code prefs.setHomePage(0..3)} 写完，
+     * 回到桌面立刻生效（无需重启）。本进程启动时是按旧主页起的（dashHome 没建过）→
+     * 只能提示下次启动生效（驾驶舱整棵视图树不在内存里，不现搭）。
+     */
+    private void syncHomePageFromPrefs() {
+        if (prefs == null) return;
+        int want = prefs.getHomePage();
+        if (want == homePageMode) return;
+        if (want == 3 && dashHome == null) {
+            homePageMode = 3;   // 记下目标值，避免每次回桌面都重复提示
+            toast("已选择驾驶舱主页，重启桌面后生效");
+            return;
+        }
+        homePageMode = want == 3 ? 3 : Math.max(0, Math.min(2, want));
+        if (homePageMode != 3 && home != null) home.setPage(homePageMode, false);
+        if (current < 0) {
+            syncHomeViews();
+            updateDockVisibility();
+            updateTopbarTheme();
+        }
+    }
+
     private void showPage(int index) {
+        if (index < 0) syncHomePageFromPrefs();   // 设置页刚改过主页 → 回桌面立刻生效
         current = index;
         hub.logPublic("NAV_UI", index < 0 ? "显示主页" : "主页被内页遮挡，内页=" + index);
         /* 快捷面板只属于首页：进内页/回首页都收起，scrim 不残留挡触摸 */
@@ -1191,13 +1515,13 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         for (int i = 0; i < pages.length; i++) {
             if (pages[i] != null) pages[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
         }
-        home.setVisibility(index < 0 ? View.VISIBLE : View.GONE);
+        syncHomeViews();
         /* P1-9：内页自带整屏 scrim，壁纸层无需再参与绘制；用 INVISIBLE 保留布局尺寸
          * （极简页毛玻璃抓图依赖 WallpaperView 有效宽高，不能 GONE）。 */
         if (wallpaper != null) {
             wallpaper.setVisibility(index < 0 ? View.VISIBLE : View.INVISIBLE);
         }
-        if (index < 0) home.refreshHomeLock();
+        if (index < 0 && home != null) home.refreshHomeLock();
         updateWallpaperPlayback();
         updateDockVisibility();
         /* v2.2.0：顶栏页面高亮 + 极简页浅底适配。 */
@@ -1402,8 +1726,10 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         statusBar.setActive(current);
         boolean minim = current < 0 && home != null && home.pageIndex() == 2;
         /* v2.2.1：极简页回退 v2.1.9 —— 这一页不挂顶栏，三张竖卡铺满整屏。
-         * 其余 2 个主页 + 5 个内页顶栏照常驻。 */
-        statusBar.setVisibility(minim ? View.GONE : View.VISIBLE);
+         * 其余 2 个主页 + 5 个内页顶栏照常驻。
+         * 驾驶舱 2.0 自带 DashTopBar → 旧顶栏同样让位（否则两条顶栏叠在 y=14 那一行）。 */
+        boolean dash = current < 0 && isDashHome();
+        statusBar.setVisibility((minim || dash) ? View.GONE : View.VISIBLE);
         /* v2.2.3：顶栏昼夜图标必须和**壁纸同一判据**（effectiveNight 含时段兜底）。
          * 原来读 ThemeState.isNight()——它只认车灯/手动，车里没接诊断线时恒为 false，
          * 于是壁纸已经是星空、图标还挂着太阳，两套判据打架。 */
@@ -1547,12 +1873,17 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     private void refresh() {
         if (home == null) return;
         long t0 = SystemClock.elapsedRealtime();
-        home.updateNav(hub);
-        home.updateCar(hub);
-        home.updateWeather(hub);
-        home.updateCapsule(hub);
-        home.updateLocation(hub);   // v2.0.0：顶栏 km/h 后的定位城市
-        home.updateMusic(hub);   // 极简音乐卡（v1.9.0）
+        /* 驾驶舱 2.0 在屏时旧 HomeScreen 是 GONE：它是纯显示层、不持有任何需要累积的状态，
+         * 所以不往看不见的视图上刷（导航中每秒十来次合并刷新，白刷浪费主线程）。
+         * 切回旧主页时 switchHomePage() 末尾会补一次完整 refresh()。 */
+        if (!(current < 0 && isDashHome())) {
+            home.updateNav(hub);
+            home.updateCar(hub);
+            home.updateWeather(hub);
+            home.updateCapsule(hub);
+            home.updateLocation(hub);   // v2.0.0：顶栏 km/h 后的定位城市
+            home.updateMusic(hub);   // 极简音乐卡（v1.9.0）
+        }
         updateDock();
         applyNavDim();
 
@@ -1716,6 +2047,41 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         ThemeState.setNight(night);
         statusBar.pulseDayNight();
         toast(night ? "已切换：夜间模式" : "已切换：日间模式");
+        /* 兜底：若 ThemeState 已经是目标值（车灯通道没数据、effectiveNight 靠时段兜底时会发生），
+         * setNight 不会再回调 onThemeChanged —— 这里补一次，保证「点一下一定有反应」。
+         * 驾驶舱 2.0 的主题重刷挂在 applyWallpaper() 里（DashTokens.setNightOverride 变化触发）。 */
+        applyWallpaper(false);
+    }
+
+    /**
+     * v2.0.1：左下角胶囊点按 → 切换无线 ADB（ADB over TCP/IP，端口 5555）。
+     *
+     * <p>开关在后台线程走 su（{@code WirelessAdb}），成功后写 Prefs 并立刻刷新左下角胶囊
+     * 与设置页开关；失败只 toast 原因，开关状态保持原样（不假装成功）。
+     */
+    private void toggleWirelessAdb() {
+        if (prefs == null) return;
+        final boolean want = !prefs.getAdbWifi();
+        toast(want ? "正在开启无线 ADB…" : "正在关闭无线 ADB…");
+        WirelessAdb.setEnabled(this, want, new WirelessAdb.Callback() {
+            public void onDone(boolean ok, boolean enabled, String detail) {
+                if (ok) {
+                    prefs.setAdbWifi(enabled);
+                    if (enabled) {
+                        String ep = WirelessAdb.endpoint(HomeActivity.this);
+                        toast("无线 ADB 已开启：" + (ep != null ? ep : "等待网络连接"));
+                    } else {
+                        toast("无线 ADB 已关闭");
+                    }
+                } else {
+                    toast("无线 ADB " + (enabled ? "开启" : "关闭") + "失败：" + detail);
+                }
+                if (dashHome != null) dashHome.requestRefresh();
+                if (pages[PAGE_SETTINGS] instanceof SettingsPage) {
+                    ((SettingsPage) pages[PAGE_SETTINGS]).refreshAdbState();
+                }
+            }
+        });
     }
 
     /**
@@ -1738,6 +2104,12 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
 
     private void applyWallpaper(boolean reload) {
         boolean night = effectiveNight();
+
+        /* 驾驶舱 2.0：夜/昼极性与壁纸同一判据（effectiveNight）。极性真的翻转了才重刷整棵树，
+         * 只是换壁纸（极性没变）时不必重刷所有卡片颜色。 */
+        if (io.github.ybshayu.ns.ui.dash.DashTokens.setNightOverride(night) && dashHome != null) {
+            dashHome.refreshTheme();
+        }
 
         /* 极简页的面板色跟壁纸同源：昼夜一变就重建三张卡
          * （MinimSkin 色值在构造期读取，重建即重刷）。 */
@@ -1838,6 +2210,9 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         applyWallpaper(false);
         applyColors();   // 昼夜可能换了另一套用户配色
         updateTopbarTheme();   // v2.2.0：昼夜图标 + 极简页浅底深浅切换
+        /* 驾驶舱 2.0 的整树重刷在 applyWallpaper() 里按"极性是否翻转"触发（见那里的注释），
+         * 这里不重复调 —— 否则车灯通道没数据时 ThemeState 变了但 effectiveNight 没变，
+         * 白刷一遍还可能与壁纸极性不一致。 */
     }
 
     /* ================= 用户配色 ================= */
@@ -1945,6 +2320,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
             switch (ev.getKeyCode()) {
                 case KeyEvent.KEYCODE_BACK:
                     if (current >= 0) showPage(-1);
+                    else if (dashHome != null && dashHome.isSheetOpen()) dashHome.hideSheet();
                     return true;   // HOME 应用不吃返回键
                 case KeyEvent.KEYCODE_MENU:
                     showPage(PAGE_SETTINGS);
@@ -2004,6 +2380,12 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
         /* 歌词浮层可见时手势交给浮层自身，不触发边缘/翻页手势。 */
         if (lyricOverlay != null && lyricOverlay.getVisibility() == View.VISIBLE) {
+            return super.dispatchTouchEvent(ev);
+        }
+        /* 驾驶舱 2.0 主页：翻页（两页跟手）、上滑托盘、双击换壁纸都由 DashHome 自己的
+         * DashSwipe 在 dispatchTouchEvent 里处理；这里必须让路，否则旧主页的
+         * 「两侧上滑开快捷面板 / 边缘滑进内页 / 左右滑切旧主页」会先吃掉同一份手势。 */
+        if (current < 0 && isDashHome()) {
             return super.dispatchTouchEvent(ev);
         }
         int w = getWindow() != null && getWindow().getDecorView() != null

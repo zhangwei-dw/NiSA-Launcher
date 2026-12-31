@@ -52,6 +52,11 @@ public class BootReceiver extends BroadcastReceiver {
                     io.github.ybshayu.ns.data.KeepAliveService.class));
         } catch (Throwable ignored) {
         }
+        /* v2.0.1：上次开着无线 ADB 时开机后台恢复（su 改属性 + 重启 adbd，不能占主线程抢前台时间）。 */
+        try {
+            io.github.ybshayu.ns.data.WirelessAdb.reapplyOnBoot(context);
+        } catch (Throwable ignored) {
+        }
         // v3.3.2: in the flight log too - the car has no adb.
         // P1-12：开机广播在主线程，改异步落盘避免主线程同步 I/O。
         try {
