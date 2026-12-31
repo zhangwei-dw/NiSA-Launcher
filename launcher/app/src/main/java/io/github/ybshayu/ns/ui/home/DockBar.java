@@ -39,6 +39,8 @@ public class DockBar extends FrameLayout {
         /** v1.1.5：第三个快捷入口（自定义地址 / 学校）。 */
         void onGoCustom();
         void onSeek(float ratio);
+        /** USB 歌词原地展开/收起。 */
+        void onToggleLyrics();
     }
 
     private final IconView playIcon;
@@ -55,6 +57,8 @@ public class DockBar extends FrameLayout {
 
     private Listener listener;
     private boolean playing;
+    private boolean lyricsAvailable;
+    private boolean showingTimes;
 
     private static final int WRAP = LayoutParams.WRAP_CONTENT;
 
@@ -99,6 +103,12 @@ public class DockBar extends FrameLayout {
         lyric.setSingleLine(true);
         lyric.setEllipsize(android.text.TextUtils.TruncateAt.END);
         lyricBox.addView(lyric);
+        lyricBox.setClickable(true);
+        lyricBox.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                if (listener != null && lyricsAvailable) listener.onToggleLyrics();
+            }
+        });
         row.addView(lyricBox, Ui.lp(0, LayoutParams.MATCH_PARENT, 1f));
 
         /* ---- 音乐控制 ---- */
@@ -230,10 +240,33 @@ public class DockBar extends FrameLayout {
         playIcon.setColor(Palette.TX);
     }
 
-    public void setLyric(String line) {
-        String s = line == null ? "" : line;
+    public void setLyric(String line, String timeLine, boolean available, boolean showTimes) {
+        boolean times = available && showTimes;
+        if (lyricsAvailable != available || showingTimes != times) {
+            lyricsAvailable = available;
+            showingTimes = times;
+            lyricBox.setClickable(available);
+            lyricBox.setFocusable(available);
+            lyricBox.setContentDescription(!available ? null
+                    : times ? "点击收起歌词" : "点击展开多行歌词");
+        }
+        String s = times
+                ? (timeLine == null ? "" : timeLine)
+                : (line == null ? "" : line);
         if (s.equals(lyric.getText().toString())) return;
         lyric.setText(s);
+    }
+
+    /** 歌词区在 Dock 坐标系里的位置，供信息页/内页原地展开多行歌词定位。 */
+    public boolean getLyricBounds(android.graphics.Rect out) {
+        if (lyricBox == null || lyricBox.getWidth() <= 0 || lyricBox.getHeight() <= 0) {
+            return false;
+        }
+        android.graphics.Rect r = new android.graphics.Rect(
+                0, 0, lyricBox.getWidth(), lyricBox.getHeight());
+        offsetDescendantRectToMyCoords(lyricBox, r);
+        out.set(r);
+        return true;
     }
 
     public void setProgress(float ratio) {

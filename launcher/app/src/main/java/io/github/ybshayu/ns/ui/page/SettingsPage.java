@@ -71,6 +71,8 @@ public class SettingsPage extends Page {
         void onCarModelChanged();
         /** v1.1.5：常用地址（第三个快捷入口）变更，刷新快捷按钮名称。 */
         void onCustomAddrChanged();
+        /** USB 歌词：打开全屏歌词浮层（手动选歌词 / 调偏移）。 */
+        void onOpenUsbLyrics();
         void onColorsChanged();
         void onWeatherCity(int adcode, String name);
         void onWeatherRefresh();
@@ -82,6 +84,7 @@ public class SettingsPage extends Page {
     private final View[] switches = new View[7];
     /** v1.0.2 第 6 项：「锁定当前主页」行的副文字（实时显示当前主页样式）。 */
     private TextView lockDesc;
+    private TextView usbLyricDesc;
 
     /* ---------- 色板（index 0 = 默认，用 v5 原色） ---------- */
     private static final int[] SWATCHES = {
@@ -218,6 +221,7 @@ public class SettingsPage extends Page {
         /* v1.0.2 第 6 项：锁定当前主页。开启后左右滑动不再切换主页；
          * 副文字实时显示当前主页样式，用户仍可从设置里的入口主动更换。 */
         c1.addView(lockRow(c), Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        c1.addView(usbLyricRow(c), Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         /* v2.9.9：极简页毛玻璃效果开关（默认开） */
         c1.addView(rowToggle(c, 4, "极简页毛玻璃效果", "卡片模糊壁纸 · 关闭恢复纯色卡面"),
                 Ui.lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
@@ -2703,6 +2707,44 @@ public class SettingsPage extends Page {
             switches[2].setAlpha(driving ? 0.45f : 1f);
             if (driving) setToggleState(switches[2], true);
             else if (prefs != null) setToggleState(switches[2], prefs.getNavInfoOn(1));
+        }
+    }
+
+    private View usbLyricRow(Context context) {
+        LinearLayout r = Ui.row(context);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(2, 11, 2, 11);
+        r.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                if (listener != null) listener.onOpenUsbLyrics();
+            }
+        });
+        LinearLayout texts = Ui.col(context);
+        texts.addView(Ui.text(context, "USB 歌词", 14, Palette.TX, false));
+        usbLyricDesc = Ui.text(context, "播放 USB 音乐后自动匹配同名 .lrc", 11, Palette.TX, false);
+        usbLyricDesc.setAlpha(0.4f);
+        usbLyricDesc.setSingleLine(true);
+        usbLyricDesc.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        texts.addView(usbLyricDesc, Ui.lpm(LayoutParams.WRAP_CONTENT,
+                LayoutParams.WRAP_CONTENT, 0, 0, 2, 0, 0));
+        r.addView(texts, Ui.lp(0, LayoutParams.WRAP_CONTENT, 1f));
+        TextView arrow = Ui.text(context, "›", 18, Palette.TX, false);
+        arrow.setAlpha(0.35f);
+        r.addView(arrow);
+
+        FrameLayout box = Ui.frame(context);
+        box.addView(r, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        View line = new View(context);
+        line.setBackgroundColor(0x12FFFFFF);
+        box.addView(line, Ui.flpm(LayoutParams.MATCH_PARENT, 1, Gravity.BOTTOM, 0, 0, 0, 0));
+        return box;
+    }
+
+    public void setUsbLyricState(String s) {
+        if (usbLyricDesc != null && s != null
+                && !s.equals(usbLyricDesc.getText().toString())) {
+            usbLyricDesc.setText(s);
         }
     }
 

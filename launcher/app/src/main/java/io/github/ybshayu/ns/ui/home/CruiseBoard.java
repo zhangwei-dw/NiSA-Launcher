@@ -231,7 +231,7 @@ public class CruiseBoard extends View {
         sb.append(m == null ? "" : m.title).append('|')
                 .append(m == null ? "" : m.artist).append('|')
                 .append(m == null ? "" : m.album).append('|')
-                .append(m == null ? "" : m.lyricLine).append('|')
+                .append(hub.currentLyricLine()).append('|')
                 .append(pos).append('|').append(dur).append('|')
                 .append(m == null ? 0 : System.identityHashCode(m.cover)).append('|')
                 .append(m != null && m.playing).append('|').append(navInfoEnabled)
@@ -287,7 +287,7 @@ public class CruiseBoard extends View {
         String artist = m == null ? "" : nz(m.artist);
         String album = m == null ? "" : nz(m.album);
         mArtist = artist.length() > 0 && album.length() > 0 ? artist + " · " + album : artist;
-        mLyric = m == null ? "" : nz(m.lyricLine);
+        mLyric = nz(hub.currentLyricLine());
         mPos = fmtClock(pos);
         mDur = fmtClock((int) dur);
         mProgress = dur > 0 ? Math.max(0f, Math.min(1f, pos / (float) dur)) : 0f;

@@ -11,9 +11,12 @@ import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.View.OnClickListener;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import io.github.ybshayu.ns.data.AppRepo;
@@ -24,8 +27,10 @@ import io.github.ybshayu.ns.data.DynamicWallpaperStore;
 import io.github.ybshayu.ns.ui.DynamicWallpaperView;
 import io.github.ybshayu.ns.data.ScenarioEngine;
 import io.github.ybshayu.ns.preview.TrafficReplay;
+import io.github.ybshayu.ns.ui.LyricScrollView;
 import io.github.ybshayu.ns.ui.Palette;
 import io.github.ybshayu.ns.ui.ScalingRoot;
+import io.github.ybshayu.ns.ui.Tokens;
 import io.github.ybshayu.ns.ui.Ui;
 import io.github.ybshayu.ns.ui.WallpaperView;
 import io.github.ybshayu.ns.ui.home.DockBar;
@@ -76,6 +81,23 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     private io.github.ybshayu.ns.ui.EdgeFlashView edgeFlash;
     /* v1.0.2 规范第 1 项：卡片主页两侧上滑弹出的四应用快捷面板（挂 stage，toast 之下）。 */
     private io.github.ybshayu.ns.ui.home.QuickPanel quickPanel;
+
+    /* USB 歌词（上游 v1.0.7 融合）：Dock 原地展开 + 全屏浮层/选择器，配色走 Tokens。 */
+    private static final int DOCK_LYRIC_EXPANSION_GAP = 12;
+    private static final int DOCK_LYRIC_EXPANSION_LINES = 5;
+    private static final float DOCK_LYRIC_EXPANSION_TEXT = 28f;
+    private boolean dockLyricExpanded;
+    private FrameLayout dockLyricExpansion;
+    private LyricScrollView dockLyricExpansionView;
+    private FrameLayout lyricOverlay;
+    private TextView lyricOverlayTitle;
+    private TextView lyricOverlayStatus;
+    private TextView lyricOverlayOffset;
+    private LyricScrollView lyricOverlayView;
+    private FrameLayout lyricPickerOverlay;
+    private LinearLayout lyricPickerList;
+    private TextView lyricPickerStatus;
+    private int lyricPickerToken;
 
     /* Dock 几何：内页常驻，所以放在 Activity 的 stage 层（页面之上、toast 之下）。
      * 内页底部要给 Dock 让出位置，见 ui/page/Page 的 wrap 内边距。 */
@@ -958,9 +980,14 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                     refresh();
                 }
             }
+
+            public void onToggleLyrics() {
+                toggleDockLyricExpansion();
+            }
         });
         stage.addView(dock, Ui.flpm(FrameLayout.LayoutParams.MATCH_PARENT, DOCK_HEIGHT,
                 Gravity.BOTTOM, DOCK_MARGIN, 0, DOCK_MARGIN, DOCK_BOTTOM));
+        buildDockLyricExpansion();
     }
 
     private void buildPages() {
@@ -1074,6 +1101,11 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
                         if (dock != null && prefs != null) dock.setCustomLabel(prefs.getCustomAddrName());
                     }
 
+                    /** USB 歌词：打开全屏歌词浮层（手动选歌词 / 调偏移）。 */
+                    public void onOpenUsbLyrics() {
+                        showLyricOverlay();
+                    }
+
                     public void onOpenPage(int which) {
                         switch (which) {
                             /* v2.5.7：case 0（方向盘按键页）随方控一起删除。 */
@@ -1146,6 +1178,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
         if (dock == null) return;
         boolean onInnerPage = current >= 0;
         dock.setVisibility(onInnerPage ? View.VISIBLE : View.GONE);
+        if (!onInnerPage) collapseDockLyricExpansion(false);
     }
 
     private void showPage(int index) {
@@ -1529,6 +1562,8 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
             /* Phase 2 决策 1：导航/巡航中置灰并锁定「信息页显示驾驶信息」开关。 */
             sp.setNavActive(hub.navigating() || hub.cruising());
         }
+        updateSettingsLyricState();
+        updateLyricOverlay();
 
         /* v1.9.29 性能观测：60 秒一条，只有飞行日志开启时才落盘。 */
         long dt = SystemClock.elapsedRealtime() - t0;
@@ -1593,7 +1628,7 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
             ab.append(m.album);
         }
         dock.setMusic(m.title, ab.toString(), m.playing);
-        dock.setLyric(m.lyricLine);
+        refreshDockLyricDisplay(m);
         /* v2.8.0：FM 没有进度概念 → 传 -1 让 Dock 把进度条整条隐藏。
          * USB 有回调推的真实进度；蓝牙继续用估算（progressSec 内部区分）。 */
         if (m.source == 1) {
@@ -1899,6 +1934,14 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
     @Override
     public boolean dispatchKeyEvent(KeyEvent ev) {
         if (ev.getAction() == KeyEvent.ACTION_DOWN) {
+            if (lyricPickerOverlay != null && lyricPickerOverlay.isShown()) {
+                closeLyricPicker();
+                return true;
+            }
+            if (lyricOverlay != null && lyricOverlay.getVisibility() == View.VISIBLE) {
+                closeLyricOverlay();
+                return true;
+            }
             switch (ev.getKeyCode()) {
                 case KeyEvent.KEYCODE_BACK:
                     if (current >= 0) showPage(-1);
@@ -1959,6 +2002,10 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
 
     @Override
     public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+        /* 歌词浮层可见时手势交给浮层自身，不触发边缘/翻页手势。 */
+        if (lyricOverlay != null && lyricOverlay.getVisibility() == View.VISIBLE) {
+            return super.dispatchTouchEvent(ev);
+        }
         int w = getWindow() != null && getWindow().getDecorView() != null
                 ? getWindow().getDecorView().getWidth() : 0;
         switch (ev.getActionMasked()) {
@@ -2156,5 +2203,425 @@ public class HomeActivity extends Activity implements ThemeState.Listener {
             }
         };
         main.postDelayed(toastHide, big ? 2400 : 1500);
+    }
+
+    /* ================= v1.0.7：USB 歌词 Dock 原地展开 + 全屏浮层 ================= */
+
+    private boolean dockUsbLyricsReady() {
+        if (hub == null) return false;
+        DataHub.Music m = hub.now;
+        return m != null && m.source == io.github.ybshayu.ns.binder.SourceClient.SRC_USB_MUSIC
+                && m.lyricDoc != null && m.lyricDoc.hasLines();
+    }
+
+    private void buildDockLyricExpansion() {
+        dockLyricExpansion = Ui.frame(this);
+        dockLyricExpansion.setVisibility(View.GONE);
+        dockLyricExpansionView = new LyricScrollView(this, Tokens.lyric(), Tokens.tx3(),
+                DOCK_LYRIC_EXPANSION_TEXT);
+        dockLyricExpansion.addView(dockLyricExpansionView,
+                new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT));
+        dockLyricExpansionView.setTapListener(new OnClickListener() {
+            public void onClick(View v) {
+                collapseDockLyricExpansion(true);
+            }
+        });
+        stage.addView(dockLyricExpansion, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.START));
+        if (toast != null) toast.bringToFront();
+    }
+
+    private void toggleDockLyricExpansion() {
+        if (dockLyricExpanded) collapseDockLyricExpansion(true);
+        else expandDockLyricExpansion();
+    }
+
+    private void expandDockLyricExpansion() {
+        if (dockLyricExpansion == null || dock == null || dock.getVisibility() != View.VISIBLE
+                || !dockUsbLyricsReady()) {
+            return;
+        }
+        dockLyricExpanded = true;
+        refreshDockLyricDisplay(hub == null ? null : hub.now);
+        dockLyricExpansion.animate().cancel();
+        updateDockLyricExpansionContent();
+        positionDockLyricExpansion();
+        dockLyricExpansion.setVisibility(View.VISIBLE);
+        dockLyricExpansion.setAlpha(0f);
+        dockLyricExpansion.setTranslationY(16f);
+        dockLyricExpansion.animate().alpha(1f).translationY(0f).setDuration(160).start();
+    }
+
+    private void collapseDockLyricExpansion(boolean animate) {
+        if (dockLyricExpansion == null) {
+            dockLyricExpanded = false;
+            return;
+        }
+        if (!dockLyricExpanded && dockLyricExpansion.getVisibility() != View.VISIBLE) return;
+        dockLyricExpanded = false;
+        refreshDockLyricDisplay(hub == null ? null : hub.now);
+        dockLyricExpansion.animate().cancel();
+        if (!animate || dockLyricExpansion.getVisibility() != View.VISIBLE) {
+            dockLyricExpansion.setVisibility(View.GONE);
+            dockLyricExpansion.setAlpha(1f);
+            dockLyricExpansion.setTranslationY(0f);
+            return;
+        }
+        dockLyricExpansion.animate().alpha(0f).translationY(14f).setDuration(120)
+                .withEndAction(new Runnable() {
+                    public void run() {
+                        if (!dockLyricExpanded && dockLyricExpansion != null) {
+                            dockLyricExpansion.setVisibility(View.GONE);
+                            dockLyricExpansion.setAlpha(1f);
+                            dockLyricExpansion.setTranslationY(0f);
+                        }
+                    }
+                }).start();
+    }
+
+    private void updateDockLyricExpansionContent() {
+        if (!dockLyricExpanded || dockLyricExpansionView == null) return;
+        if (!dockUsbLyricsReady()) {
+            collapseDockLyricExpansion(false);
+            return;
+        }
+        DataHub.Music m = hub.now;
+        int idx = m.lyricIndex;
+        if (idx < 0) {
+            idx = m.lyricDoc.indexAt(m.realPosMs >= 0 ? m.realPosMs : 0,
+                    m.lyricOffsetMs);
+        }
+        dockLyricExpansionView.setDocument(m.lyricDoc, idx);
+    }
+
+    private void positionDockLyricExpansion() {
+        if (!dockLyricExpanded || dockLyricExpansion == null || dock == null
+                || stage == null || dockLyricExpansionView == null) return;
+        if (stage.getHeight() <= 0 || dock.getHeight() <= 0 || dock.getWidth() <= 0) return;
+        android.graphics.Rect bounds = new android.graphics.Rect();
+        if (!dock.getLyricBounds(bounds)) return;
+        int width = bounds.width();
+        int left = dock.getLeft() + bounds.left;
+        int bottom = stage.getHeight() - dock.getTop() + DOCK_LYRIC_EXPANSION_GAP;
+        dockLyricExpansionView.setTextSize(DOCK_LYRIC_EXPANSION_TEXT);
+        int lineHeight = dockLyricExpansionView.getLineHeightPx();
+        int height = lineHeight > 0
+                ? lineHeight * DOCK_LYRIC_EXPANSION_LINES : 170;
+        FrameLayout.LayoutParams lp =
+                (FrameLayout.LayoutParams) dockLyricExpansion.getLayoutParams();
+        if (lp == null) {
+            lp = new FrameLayout.LayoutParams(width, height, Gravity.BOTTOM | Gravity.START);
+            dockLyricExpansion.setLayoutParams(lp);
+        }
+        if (lp.width != width || lp.height != height || lp.leftMargin != left
+                || lp.bottomMargin != bottom
+                || lp.gravity != (Gravity.BOTTOM | Gravity.START)) {
+            lp.width = width;
+            lp.height = height;
+            lp.setMargins(left, 0, 0, bottom);
+            lp.gravity = Gravity.BOTTOM | Gravity.START;
+            dockLyricExpansion.setLayoutParams(lp);
+        }
+    }
+
+    private void refreshDockLyricDisplay(DataHub.Music m) {
+        if (dock == null || m == null) return;
+        boolean usbLyrics = m.source == io.github.ybshayu.ns.binder.SourceClient.SRC_USB_MUSIC
+                && m.lyricDoc != null && m.lyricDoc.hasLines();
+        String lyricLine;
+        if (m.source == io.github.ybshayu.ns.binder.SourceClient.SRC_USB_MUSIC) {
+            int idx = m.lyricIndex;
+            if (idx < 0 && usbLyrics) {
+                idx = m.lyricDoc.indexAt(m.realPosMs >= 0 ? m.realPosMs : 0,
+                        m.lyricOffsetMs);
+            }
+            lyricLine = usbLyrics && idx >= 0 ? m.lyricDoc.textAt(idx) : "";
+        } else {
+            lyricLine = hub.currentLyricLine();
+        }
+        int dur = (int) (m.durationMs / 1000L);
+        String timeLine = fmtMusicTime(m.progressSec()) + " / " + fmtMusicTime(dur);
+        dock.setLyric(lyricLine, timeLine, usbLyrics, dockLyricExpanded && usbLyrics);
+        updateDockLyricExpansionContent();
+    }
+
+    private static String fmtMusicTime(int sec) {
+        if (sec <= 0) return "--:--";
+        return String.format(java.util.Locale.US, "%02d:%02d", sec / 60, sec % 60);
+    }
+
+    private void updateSettingsLyricState() {
+        if (pages[PAGE_SETTINGS] instanceof SettingsPage && hub != null) {
+            ((SettingsPage) pages[PAGE_SETTINGS]).setUsbLyricState(hub.usbLyricStatusText());
+        }
+    }
+
+    private void showLyricOverlay() {
+        collapseDockLyricExpansion(false);
+        if (lyricOverlay == null) buildLyricOverlay();
+        closeLyricPicker();
+        lyricOverlay.setVisibility(View.VISIBLE);
+        lyricOverlay.bringToFront();
+        if (toast != null) toast.bringToFront();
+        updateLyricOverlay();
+    }
+
+    private void closeLyricOverlay() {
+        closeLyricPicker();
+        if (lyricOverlay != null) lyricOverlay.setVisibility(View.GONE);
+    }
+
+    private void buildLyricOverlay() {
+        FrameLayout scrim = Ui.frame(this);
+        scrim.setBackgroundColor(0xF705070A);
+        scrim.setClickable(true);
+        scrim.setPadding(34, 28, 34, 28);
+
+        LinearLayout col = Ui.col(this);
+        scrim.addView(col, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        LinearLayout head = Ui.row(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(Ui.text(this, "USB 歌词", 22, Tokens.tx(), true));
+        head.addView(Ui.spacer(this));
+        head.addView(overlayButton("关闭", new OnClickListener() {
+            public void onClick(View v) {
+                closeLyricOverlay();
+            }
+        }));
+        col.addView(head, Ui.lp(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        lyricOverlayTitle = Ui.text(this, "未在播放 USB 音乐", 16, Tokens.tx(), true);
+        lyricOverlayTitle.setSingleLine(true);
+        lyricOverlayTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(lyricOverlayTitle, Ui.lpm(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 0, 0, 10, 0, 0));
+
+        lyricOverlayStatus = Ui.text(this, "播放 USB 音乐后自动匹配同名 .lrc", 12, Tokens.tx(), false);
+        lyricOverlayStatus.setAlpha(0.55f);
+        lyricOverlayStatus.setSingleLine(true);
+        lyricOverlayStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(lyricOverlayStatus, Ui.lpm(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 0, 0, 4, 0, 0));
+
+        LinearLayout controls = Ui.row(this);
+        controls.setGravity(Gravity.CENTER_VERTICAL);
+        lyricOverlayOffset = Ui.text(this, "偏移：0s", 12, Tokens.tx(), false);
+        lyricOverlayOffset.setAlpha(0.55f);
+        controls.addView(lyricOverlayOffset);
+        controls.addView(Ui.spacer(this));
+        controls.addView(overlayButton("提前 0.5s", new OnClickListener() {
+            public void onClick(View v) {
+                adjustLyricOffset(500);
+            }
+        }), Ui.lpm(LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 0, 8, 0, 0, 0));
+        controls.addView(overlayButton("延后 0.5s", new OnClickListener() {
+            public void onClick(View v) {
+                adjustLyricOffset(-500);
+            }
+        }), Ui.lpm(LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 0, 8, 0, 0, 0));
+        controls.addView(overlayButton("选择歌词", new OnClickListener() {
+            public void onClick(View v) {
+                showLyricPicker();
+            }
+        }), Ui.lpm(LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 0, 8, 0, 0, 0));
+        controls.addView(overlayButton("自动匹配", new OnClickListener() {
+            public void onClick(View v) {
+                if (hub.clearManualUsbLyric()) {
+                    toast("已恢复自动匹配");
+                } else {
+                    toast("先播放 USB 音乐");
+                }
+            }
+        }), Ui.lpm(LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 0, 8, 0, 0, 0));
+        col.addView(controls, Ui.lpm(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 0, 0, 12, 0, 0));
+
+        lyricOverlayView = new LyricScrollView(this, Tokens.lyric(), Tokens.tx3(), 28f);
+        lyricOverlayView.setEmptyText("当前没有 USB 音乐。请先播放 U 盘里的歌曲。");
+        col.addView(lyricOverlayView, Ui.lpm(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f,
+                0, 10, 0, 0));
+
+        lyricOverlay = scrim;
+        stage.addView(scrim, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        scrim.setVisibility(View.GONE);
+    }
+
+    private TextView overlayButton(String label, OnClickListener click) {
+        TextView t = Ui.text(this, label, 13, Tokens.tx(), false);
+        t.setBackground(Ui.glass(12f, 0x18FFFFFF, 0x28FFFFFF));
+        t.setPadding(16, 9, 16, 9);
+        t.setOnClickListener(click);
+        return t;
+    }
+
+    private void adjustLyricOffset(int deltaMs) {
+        if (!hub.adjustUsbLyricOffset(deltaMs)) {
+            toast("先播放 USB 音乐");
+            return;
+        }
+        updateLyricOverlay();
+    }
+
+    private void updateLyricOverlay() {
+        if (lyricOverlay == null || lyricOverlay.getVisibility() != View.VISIBLE || hub == null) return;
+        DataHub.Music m = hub.usbSlot;
+        boolean hasTrack = m != null && m.title != null && m.title.length() > 0;
+        if (!hasTrack) {
+            lyricOverlayTitle.setText("未在播放 USB 音乐");
+            lyricOverlayStatus.setText("播放 U 盘音乐后自动匹配同名 .lrc");
+            lyricOverlayOffset.setText("偏移：0s");
+            lyricOverlayView.setEmptyText("当前没有 USB 音乐。请先播放 U 盘里的歌曲。");
+            lyricOverlayView.setDocument(null, -1);
+            return;
+        }
+        String title = m.title == null ? "" : m.title;
+        if (m.artist != null && m.artist.length() > 0) title += " · " + m.artist;
+        lyricOverlayTitle.setText(title);
+        lyricOverlayStatus.setText(hub.usbLyricStatusText());
+        lyricOverlayOffset.setText("偏移：" + DataHub.formatOffset(m.lyricOffsetMs));
+        if (m.lyricDoc != null && m.lyricDoc.hasLines()) {
+            int idx = m.lyricIndex;
+            if (idx < 0) {
+                idx = m.lyricDoc.indexAt(m.realPosMs >= 0 ? m.realPosMs : 0,
+                        m.lyricOffsetMs);
+            }
+            lyricOverlayView.setDocument(m.lyricDoc, idx);
+        } else {
+            String empty = m.lyricLoading ? "正在后台匹配歌词…"
+                    : "未找到匹配歌词。\n请把同名 .lrc 放到 U 盘音乐同目录，"
+                    + "或点击「选择歌词」手动关联。";
+            lyricOverlayView.setEmptyText(empty);
+            lyricOverlayView.setDocument(null, -1);
+        }
+    }
+
+    private void showLyricPicker() {
+        if (lyricOverlay == null) return;
+        closeLyricPicker();
+        final FrameLayout scrim = Ui.frame(this);
+        scrim.setBackgroundColor(0xFB05070A);
+        scrim.setClickable(true);
+        scrim.setPadding(34, 28, 34, 28);
+
+        LinearLayout col = Ui.col(this);
+        scrim.addView(col, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        LinearLayout head = Ui.row(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(Ui.text(this, "选择歌词文件", 20, Tokens.tx(), true));
+        lyricPickerStatus = Ui.text(this, "正在扫描 U 盘中的 .lrc…", 12, Tokens.tx(), false);
+        lyricPickerStatus.setAlpha(0.5f);
+        head.addView(lyricPickerStatus, Ui.lpm(LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 0, 12, 0, 0, 0));
+        head.addView(Ui.spacer(this));
+        head.addView(overlayButton("关闭", new OnClickListener() {
+            public void onClick(View v) {
+                closeLyricPicker();
+            }
+        }));
+        col.addView(head, Ui.lp(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        lyricPickerList = Ui.col(this);
+        lyricPickerList.setPadding(0, 0, 0, 10);
+        sv.addView(lyricPickerList, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        col.addView(sv, Ui.lpm(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f,
+                0, 12, 0, 0));
+
+        lyricOverlay.addView(scrim, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        scrim.bringToFront();
+        lyricPickerOverlay = scrim;
+        final int token = ++lyricPickerToken;
+        hub.listUsbLyrics(new DataHub.LyricListCallback() {
+            public void onList(final java.util.ArrayList<String> paths) {
+                if (token != lyricPickerToken || lyricPickerOverlay != scrim
+                        || !scrim.isShown()) return;
+                populateLyricPicker(paths);
+            }
+        });
+    }
+
+    private void populateLyricPicker(java.util.ArrayList<String> paths) {
+        if (lyricPickerList == null) return;
+        lyricPickerList.removeAllViews();
+        if (paths == null || paths.isEmpty()) {
+            lyricPickerStatus.setText("未找到 .lrc 文件");
+            TextView hint = Ui.text(this,
+                    "没有找到可选的歌词文件。请把 .lrc 放到 U 盘，"
+                    + "支持 UTF-8 / GBK，文件名或 [ti:] 与歌名对应。",
+                    13, Tokens.tx(), false);
+            hint.setAlpha(0.6f);
+            hint.setLineSpacing(0, 1.35f);
+            lyricPickerList.addView(hint, Ui.lpm(LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 0, 0, 16, 0, 0));
+            return;
+        }
+        lyricPickerStatus.setText("共 " + paths.size() + " 个 .lrc · 点一下关联");
+        String currentPath = hub.usbSlot.lyricPath == null ? "" : hub.usbSlot.lyricPath;
+        int count = Math.min(paths.size(), 200);
+        for (int i = 0; i < count; i++) {
+            final String path = paths.get(i);
+            String name = baseName(path);
+            LinearLayout row = Ui.col(this);
+            boolean selected = path.equals(currentPath);
+            row.setBackground(Ui.glass(12f, selected ? 0x332E6BF0 : 0x12FFFFFF,
+                    selected ? Tokens.NAV_ACC : 0x1FFFFFFF));
+            row.setPadding(14, 9, 14, 9);
+            TextView file = Ui.text(this, name, 15,
+                    selected ? Tokens.ACC_TEXT : Tokens.tx(), true);
+            file.setSingleLine(true);
+            file.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            row.addView(file);
+            TextView full = Ui.text(this, path, 11, Tokens.tx(), false);
+            full.setAlpha(0.45f);
+            full.setSingleLine(true);
+            full.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            row.addView(full, Ui.lpm(LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 0, 0, 2, 0, 0));
+            row.setOnClickListener(new OnClickListener() {
+                public void onClick(View v) {
+                    if (hub.bindManualUsbLyric(path)) {
+                        toast("已关联歌词：" + baseName(path));
+                        closeLyricPicker();
+                        updateLyricOverlay();
+                    } else {
+                        toast("先播放 USB 音乐");
+                    }
+                }
+            });
+            lyricPickerList.addView(row, Ui.lpm(LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 0, 0, i == 0 ? 0 : 8, 0, 0));
+        }
+    }
+
+    private void closeLyricPicker() {
+        lyricPickerToken++;
+        if (lyricPickerOverlay != null) {
+            android.view.ViewParent parent = lyricPickerOverlay.getParent();
+            if (parent instanceof android.view.ViewGroup) {
+                ((android.view.ViewGroup) parent).removeView(lyricPickerOverlay);
+            }
+            lyricPickerOverlay = null;
+        }
+    }
+
+    private static String baseName(String path) {
+        if (path == null) return "";
+        int slash = path.lastIndexOf('/');
+        return slash >= 0 ? path.substring(slash + 1) : path;
     }
 }

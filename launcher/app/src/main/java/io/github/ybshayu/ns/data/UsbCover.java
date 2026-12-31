@@ -17,7 +17,7 @@ import java.util.concurrent.Executors;
  * <p>背景：车机 {@code IUsbMusicManager} 的 {@code syncUsbMusicInfo(..., bitmap)} 回调里
  * 封面 Bitmap 实测恒为 null（见 {@code UsbMusicClient}），系统只推歌名/歌手/专辑/进度；
  * 但网易云/QQ 音乐导到 U 盘的 MP3 通常内嵌了 ID3v2 APIC 封面图。本类按曲名/歌手去
- * 同一套 U 盘目录（复用 {@link UsbLrc#candidateDirs()}）模糊匹配音频文件，再用
+ * 同一套 U 盘目录（复用 {@link LyricRepository#candidateDirs()}）模糊匹配音频文件，再用
  * {@link MediaMetadataRetriever#getEmbeddedPicture()} 取出内嵌图片，找不到时回退同目录
  * {@code <曲名>.jpg / cover.jpg / folder.jpg}。
  *
@@ -289,7 +289,7 @@ public final class UsbCover {
 
     private static void buildIndex(long now) {
         lastScanAt = now;
-        ArrayList<String> cands = UsbLrc.candidateDirs();
+        ArrayList<String> cands = LyricRepository.candidateDirs();
         for (int i = 0; i < cands.size(); i++) {
             File d = new File(cands.get(i));
             if (!d.isDirectory()) continue;

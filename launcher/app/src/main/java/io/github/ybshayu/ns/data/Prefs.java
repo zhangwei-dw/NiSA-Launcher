@@ -311,6 +311,48 @@ public final class Prefs {
         sp.edit().putInt(K_HOME_PAGE, index).apply();
     }
 
+    /* ---------- USB 本地歌词（按歌曲 key 记忆，上游 v1.0.7 融合） ---------- */
+
+    private static final String K_USB_LYRIC_MANUAL = "usbLyricManual.";
+    private static final String K_USB_LYRIC_OFFSET = "usbLyricOffset.";
+
+    public String getUsbLyricManual(String key) {
+        if (key == null || key.length() == 0) return "";
+        return sp.getString(K_USB_LYRIC_MANUAL + key, "");
+    }
+
+    public void setUsbLyricManual(String key, String path) {
+        if (key == null || key.length() == 0) return;
+        if (path == null || path.length() == 0) {
+            sp.edit().remove(K_USB_LYRIC_MANUAL + key).apply();
+        } else {
+            sp.edit().putString(K_USB_LYRIC_MANUAL + key, path).apply();
+        }
+    }
+
+    public void clearUsbLyricManual(String key) {
+        setUsbLyricManual(key, "");
+    }
+
+    /** 正数 = 歌词提前显示；范围 ±10 秒，避免误触后整首错位。 */
+    public int getUsbLyricOffset(String key) {
+        if (key == null || key.length() == 0) return 0;
+        int value = sp.getInt(K_USB_LYRIC_OFFSET + key, 0);
+        if (value < -10000) return -10000;
+        if (value > 10000) return 10000;
+        return value;
+    }
+
+    public void setUsbLyricOffset(String key, int offsetMs) {
+        if (key == null || key.length() == 0) return;
+        int value = Math.max(-10000, Math.min(10000, offsetMs));
+        if (value == 0) {
+            sp.edit().remove(K_USB_LYRIC_OFFSET + key).apply();
+        } else {
+            sp.edit().putInt(K_USB_LYRIC_OFFSET + key, value).apply();
+        }
+    }
+
     /* ---------- 极简模式三卡（v1.9.0） ---------- */
 
     private static final String K_MINIM_SLOTS = "minimSlots";

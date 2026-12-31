@@ -42,6 +42,8 @@ public class MusicCard extends LinearLayout {
         void onMusicToggle();
 
         void onMusicNext();
+
+        void onToggleLyrics();
     }
 
     /** 歌词字号上下限（设计单位 px）：宽档 / 窄档。 */
@@ -76,6 +78,10 @@ public class MusicCard extends LinearLayout {
     private boolean playing;
     /** 当前歌词位显示的是占位提示（未在播放）而不是真歌词 —— 此时不做字号自适应。 */
     private boolean placeholder;
+    /** 当前 USB 曲目是否有可展开的多行歌词。 */
+    private boolean lyricsAvailable;
+    /** 多行歌词已展开时，音乐栏改为显示已播放时间与总时长。 */
+    private boolean lyricsExpanded;
 
     public MusicCard(Context c) {
         super(c);
@@ -123,6 +129,11 @@ public class MusicCard extends LinearLayout {
         lyric.setTypeface(lyric.getTypeface(), android.graphics.Typeface.BOLD);
         lyricBox.addView(lyric, Ui.flGravity(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER));
+        lyricBox.setOnClickListener(new OnClickListener() {
+            public void onClick(View v) {
+                if (listener != null && lyricsAvailable) listener.onToggleLyrics();
+            }
+        });
 
         /* v2.8.0：非蓝牙音源的中部主视觉。默认 GONE，只有 USB / FM 时显示。 */
         midCol = Ui.col(c);
@@ -193,6 +204,10 @@ public class MusicCard extends LinearLayout {
         listener = l;
     }
 
+    public void setLyricsExpanded(boolean expanded) {
+        lyricsExpanded = expanded;
+    }
+
     /**
      * 宽档 / 窄档切换。宽度动画由 HomeScreen 触发，这里只负责把字号和键径换档，
      * 布局顺序与控件位置<b>完全不变</b>（避免切档时东西乱跳）。
@@ -236,10 +251,10 @@ public class MusicCard extends LinearLayout {
 
     /** 蓝牙：原有逻辑原样保留。 */
     private void updateBt(DataHub.Music m) {
-        if (midCol.getVisibility() != GONE) {
-            midCol.setVisibility(GONE);
-            lyric.setVisibility(VISIBLE);
-        }
+        lyricsAvailable = false;
+        lyricBox.setClickable(false);
+        if (midCol.getVisibility() != GONE) midCol.setVisibility(GONE);
+        if (lyric.getVisibility() != VISIBLE) lyric.setVisibility(VISIBLE);
         boolean has = m.hasData();
 
         if (!has) {
@@ -282,9 +297,19 @@ public class MusicCard extends LinearLayout {
     private void updateNonBt(DataHub.Music m) {
         boolean isRadio = m.source == 1;
         boolean has = isRadio ? m.freq > 0 : m.hasData();
+        boolean showLyrics = !isRadio && has && m.lyricDoc != null && m.lyricDoc.hasLines();
+        lyricsAvailable = showLyrics;
+        lyricBox.setClickable(showLyrics);
+        boolean showLyricLine = showLyrics && !lyricsExpanded;
 
-        if (lyric.getVisibility() != GONE) lyric.setVisibility(GONE);
-        if (midCol.getVisibility() != VISIBLE) midCol.setVisibility(VISIBLE);
+        if (showLyricLine) {
+            if (lyric.getVisibility() != VISIBLE) lyric.setVisibility(VISIBLE);
+            if (midCol.getVisibility() != GONE) midCol.setVisibility(GONE);
+            alignPlaceholder(false);
+        } else {
+            if (lyric.getVisibility() != GONE) lyric.setVisibility(GONE);
+            if (midCol.getVisibility() != VISIBLE) midCol.setVisibility(VISIBLE);
+        }
 
         if (!has) {
             if (!"未连接".equals(title.getText().toString())) {
@@ -321,10 +346,22 @@ public class MusicCard extends LinearLayout {
             String a = m.artist == null ? "" : m.artist;
             if (!a.equals(artist.getText().toString())) artist.setText(a);
 
-            bigText.setText(fmt(m.progressSec()));
-            subText.setText("/ " + fmt((int) (m.durationMs / 1000)));
-            subText.setVisibility(VISIBLE);
-            if (timeLabel.getText().length() > 0) timeLabel.setText("");
+            if (showLyricLine) {
+                int idx = m.lyricIndex;
+                if (idx < 0) {
+                    idx = m.lyricDoc.indexAt(m.realPosMs >= 0 ? m.realPosMs : 0,
+                            m.lyricOffsetMs);
+                }
+                String current = idx >= 0 ? m.lyricDoc.textAt(idx) : "";
+                setLyric(current.length() > 0 ? current : t);
+                String tl = fmt(m.progressSec()) + " / " + fmt((int) (m.durationMs / 1000));
+                if (!tl.equals(timeLabel.getText().toString())) timeLabel.setText(tl);
+            } else {
+                bigText.setText(fmt(m.progressSec()));
+                subText.setText("/ " + fmt((int) (m.durationMs / 1000)));
+                subText.setVisibility(VISIBLE);
+                if (timeLabel.getText().length() > 0) timeLabel.setText("");
+            }
         }
         setPlaying(m.playing);
     }
