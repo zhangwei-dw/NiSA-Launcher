@@ -5,8 +5,11 @@
 **为老车机而生的车机桌面 —— 纯 Java、无 Gradle、无 AndroidX、无第三方依赖**
 
 面向 HSAE NTDA3 平台车机（Android 9 / 1920×1080，设计空间 1280×720）的社区版 Launcher。
-一颗 `HomeActivity` 同时注册 `HOME` 与 `LAUNCHER`，整套 UI 是手写 View 树；当前版本 **v2.0.2**。
+一颗 `HomeActivity` 同时注册 `HOME` 与 `LAUNCHER`，整套 UI 是手写 View 树。
 
+`main` 分支当前为 **v2.0.2**（`versionCode 25`），涵盖驾驶舱 2.0 重设计、无线 ADB、Root 权限检测与 root 应用禁用；逐版本改动见 [CHANGELOG.md](CHANGELOG.md)。
+
+[![Version](https://img.shields.io/badge/version-v2.0.2-blue.svg)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Android%209%20(实测)-green.svg)](#)
 [![Size](https://img.shields.io/badge/APK-~580KB-orange.svg)](#)
@@ -68,7 +71,9 @@ v2.0.0 起桌面改为**两页**（旧的卡片式 / 信息页 / 极简模式三
 - **无线 ADB（`WirelessAdb`）**：设置 → 高级开关，或直接点左下角胶囊。后台线程走 `su` 设置 `service.adb.tcp.port` / `persist.adb.tcp.port` 为 5555 并 `stop adbd; start adbd`；以 `127.0.0.1:5555` 端口真实监听为成功判据（不只看 su 退出码），关闭时清空属性并重启 adbd。状态存 `Prefs`，开机由 `BootReceiver` 自动恢复。IP 优先取 `wlan*`，其次热点 `ap*` / `softap*`、有线 `eth*`，兜底 `WifiManager`。
 - **Root 权限（`RootAccess`）**：设置 → 高级「Root 权限」，点「检测 root」或整行执行 `su -c id`（后台线程、最长 12 秒）。设备无 su 显示「未检测到 su · 设备未 root」；有 su 未授权由 Magisk / SuperSU 弹窗，允许后返回 `uid=0` 即完成获取（Magisk v31+ 已取消弹窗，需在 Magisk → 超级用户 中手动给本应用授权）；被拒 / 超时显示「未授权 · 点按重新申请」。
 - **应用抽屉长按「禁用 / 启用」只走 root**：`AppRepo.setAppDisabled` 在一次 `su` 内依次尝试 `pm disable <pkg>` / `pm disable --user 0` / `pm disable-user --user 0`（启用对应 `pm enable`），以系统真实启用状态翻转作为成功判据；失败不再跳系统「应用详情」页，改为 toast 引导到 设置 → 高级 → Root 权限 授权后重试。已禁用应用仍留在应用列表里，显示「已禁用 · 点击启用」，点一下即可恢复。
-- **开机自启最高优先级**：`BootReceiver` 与 `HomeActivity` 的 `HOME` 意图过滤器 `android:priority` 均为 `2147483647`；开机后再由「定时 + 失焦即回抢」把被车机桌面 / 高德顶掉的前台抢回来。无 root 的设备除无线 ADB / 应用禁用外，其余功能全部可用。
+- **开机自启最高优先级**：`BootReceiver` 与 `HomeActivity` 的 `HOME` 意图过滤器 `android:priority` 均为 `2147483647`；开机后再由「定时 + 失焦即回抢」把被车机桌面 / 高德顶掉的前台抢回来。无 root 的设备除无线 ADB 与应用禁用外其余功能全部可用（Root 检测仍可运行，只是回报「未 root」）。
+
+> 无线 ADB 与其它进程同时操作、卸载残留等边界情况见下文 [已知限制与注意事项](#已知限制与注意事项)。
 
 ## 它到底特别在哪
 
@@ -106,6 +111,8 @@ python tools/demo_broadcast.py 全要素    # 中文场景名直接可用
 
 ## 构建
 
+仓库没有 Gradle，只有一条 `aapt2 → javac → d8 → zipalign → apksigner` 的命令行链路：
+
 ```bash
 python tools/build_apk.py \
   --build-tools <Android SDK>/build-tools/30.0.3 \
@@ -113,10 +120,23 @@ python tools/build_apk.py \
   --java-home <JDK8+ 目录>
 ```
 
-- 需要 Android SDK（build-tools **30.0.3**、platforms/**android-19**）与 JDK 8+（JDK 17 可用）。
-- 默认出正式包 `NiSA_<version>-local.apk`；验收包用 `--preview --preview-suffix cockpit2 --preview-label "NiSA驾驶舱2.0验收版" --keep-home --keep-boot`（独立包名 `.cockpit2`、可与正式版共存，`--keep-home` / `--keep-boot` 保留设为桌面与开机自启能力）。
-- 首次构建自动生成 debug 签名密钥（`launcher/keystore/`，**不入库**）；平台密钥用 `-KeyDir` 指定。
-- 产物在 `launcher/build/out/`；`CHANGELOG.md` 会自动打进 APK 作为「更新记录」。
+- **工具链**：Android SDK 的 build-tools **30.0.3** 与 platforms/**android-19**，JDK 8 及以上（JDK 17 实测可用）；Windows 可直接用根目录的 `build.cmd` / `build.ps1`。
+- **默认产物**：正式包 `launcher/build/out/NiSA_<version>-local.apk`（`HOME` + `BootReceiver` 都在）。
+- **验收 / 共存包**：
+
+  ```bash
+  python tools/build_apk.py \
+    --build-tools <SDK>/build-tools/30.0.3 --android-jar <SDK>/platforms/android-19/android.jar \
+    --java-home <JDK8+ 目录> \
+    --preview --preview-suffix cockpit2 --preview-label "NiSA驾驶舱2.0验收版" \
+    --keep-home --keep-boot --apk-tag r4
+  ```
+
+  - `--preview` 会给包名追加 `.<suffix>`、版本名追加 `-preview`，可与正式版同机共存；**默认会剥掉 `HOME` 分类与 `BootReceiver` / `AccStateReceiver`**，要让验收包也能「设为桌面 / 开机自启」就必须同时给 `--keep-home` 和 `--keep-boot`。
+  - `--apk-tag` 只影响输出文件名（如 `NiSA_2.0.2-cockpit2-r4.apk`），同为 `.cockpit2` 包名的各轮验收包直接覆盖安装即可，文件名带代号方便留档对比。
+  - 验收包包名与正式包不同（`.cockpit2` 后缀），可在同一台车上共存；系统「默认应用 → 主屏幕应用」里两个都会出现，选哪个哪个就是桌面。
+- **签名**：首次构建自动在 `launcher/keystore/debug.keystore` 生成调试密钥（已 `.gitignore`，**不入库**）；多台机器各自构建的包签名不同，装不上时先卸载旧包，或分发同一份基线 APK。
+- **更新记录**：`CHANGELOG.md` 在构建时原样写入 APK 内 `assets/changelog.txt` 供「设置 → 关于 → 更新记录」离线查看，改完文案需重新构建才会打包。
 
 ## 目录
 
@@ -134,10 +154,19 @@ python tools/build_apk.py \
 
 | 项目 | 说明 |
 |---|---|
-| 目标平台 | HSAE NTDA3 车机（实测 Android 9，1920×1080，设计空间 1280×720） |
-| 基线 | `minSdkVersion 16` / `targetSdkVersion 19`，15 条权限，apk 体积约 580 KB |
-| 外部依赖 | 无线 ADB、Root 检测、应用 root 禁用/卸载需要设备具备可用 `su`（Magisk 等）；无 root 时这三项明确提示失败，其余功能正常 |
-| 其它设备 | 手机可装可跑（强制横屏）；车机相关功能（车灯 / 车辆数据 / 空调）依赖对应平台服务 |
+| 目标平台 | HSAE NTDA3 车机（实测 Android 9，1920×1080，设计空间 1280×720 等比缩放） |
+| 基线 | `minSdkVersion 16` / `targetSdkVersion 19`，15 条权限，APK 约 580 KB |
+| 需要 root 的功能 | 无线 ADB、Root 权限检测、应用列表长按「禁用 / 启用」需要设备具备可用 `su`（Magisk 等）；没有 root 时这三处会明确提示失败，其余功能全部可用 |
+| Root 管理器 | Android 9 车机推荐 **Magisk**（非 GKI 内核也可用）；**v31 起取消「调 su 自动弹窗」**，需先在 Magisk → 超级用户 里手动给本应用授权，「检测 root」才会返回 `uid=0`；界面异常可退回 v27.x / v28.x |
+| 其它设备 | 手机能装能跑（强制横屏）；车灯 / 车速 / 车辆数据依赖对应平台服务，读不到时相关区块整体隐藏 |
+
+## 已知限制与注意事项
+
+- **无线 ADB 与其他工具共存**：`persist.adb.tcp.port` 全系统只有一个值，后写覆盖先写——若别的脚本 / 电脑端工具把端口改成别的值或切回 USB，最终听谁的看最后一次写入。本应用的成功判据是 `127.0.0.1:5555` 端口在监听：若 5555 碰巧被别的服务占用，可能误判为已开启；另外开机自动恢复线程与手动关闭之间没有加锁，抢在同一时刻点关闭时可能状态与界面不一致，再点一次即可拉平。`stop adbd; start adbd` 由 init 串行调度，不会把 adbd 弄坏。
+- **无线 ADB 卸载残留**：`persist.adb.tcp.port=5555` 写在系统属性里，卸载桌面不会自动清；不再需要时请在设置里关闭，或手工 `setprop persist.adb.tcp.port ""` 并重启 adbd。只跑验收的机器请留意这一点。
+- **应用禁用只走 root**：没有 root 时不会再把用户带去系统「应用详情」页，只 toast 提示到 设置 → 高级 → Root 权限 授权后重试；首次 `su` 可能弹授权窗（Magisk v31 需手动授权）。
+- **设置页极性刷新时机**：设置页只在「回到该页 / 回前台」时比对昼夜极性并就地重刷，正停在设置页不动时车灯翻转不会立刻变色；另三套旧主页（卡片式 / 信息页 / 极简）保留可回滚，但只有有限的回归覆盖，旧主页白昼档唤出快捷面板时为浅底（面板内字色同步，属全局同一极性的取舍）。
+- **只能真机确认的项**：导航 72px 中文路名（如「滨海大道」）在窄宽度下是否裁切、`gfxinfo` 帧耗时、`meminfo` PSS 等性能指标需实机采集。
 
 ## 免责声明
 
